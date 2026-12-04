@@ -169,4 +169,4 @@ signed by the authority and never twice, a backup is the same authority,
 and a node's certificate carried across an air gap is requested, signed
 and imported, each refusal said in words. Run on Windows and on Linux.
 The workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.
