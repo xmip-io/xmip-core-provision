@@ -37,9 +37,8 @@ kept apart from how it is used. Created 2026-10-13 (ADR-0033, amendment
   since the runtime may link no technology. `Issuer::kept_or_made` keeps an
   authority in a folder and makes one there where none is kept — the
   key first and never over one, then a certificate for whichever key is
-  kept, so racing makers all hold the pair on disk, both private files —
-  for `internal-ca` and `host` alike (moved here from `internal-ca`
-  2026-10-21).
+  kept, so racing makers all hold the same pair, both private files —
+  for `internal-ca` and `host` alike.
 - **`host`** — a web host's own certificate on this machine (ADR-0009,
   amendment 2026-10-21): `issue_into` keeps or makes the authority in a
   folder and issues the host a fresh key and a certificate for server
@@ -62,18 +61,20 @@ kept apart from how it is used. Created 2026-10-13 (ADR-0033, amendment
   22. `NODE_LIFETIME`, ninety days, is the owner's (2026-10-22).
 - **`register`** — the register of an authority kept in a folder (ADR-0034,
   amendment 2026-10-22): every certificate it signs, by any of the ways
-  above or by ACME, kept as `issued/<serial>.pem`, each revocation as
+  above or by ACME (Automatic Certificate Management Environment), kept as `issued/<serial>.pem`, each revocation as
   `revoked/<serial>`, and the revocation list it publishes,
   `authority.crl`, made again at every revocation and when a day old,
   valid a week; the plain-HTTP address it publishes at, `published`,
-  which every leaf it signs from then names as its CRL distribution point
+  which every leaf it signs from then names as its CRL (certificate
+  revocation list) distribution point
   (`/crl`) and its issuer's certificate (`/authority.cer`); and its backup,
   the whole folder copied into an empty one, each file private. An
   `Issuer` kept in a folder records what it signs there itself.
   `Register::issued` gives a certificate back as it was signed, DER, what
   one presented under its serial is held to byte for byte.
 - **`crl`** — a version 2 revocation list (RFC 5280 section 5) written,
-  signed and read back, its `Reason`s by RFC 5280's words. No OCSP: Let's
+  signed and read back, its `Reason`s by RFC 5280's words. No OCSP (Online
+  Certificate Status Protocol): Let's
   Encrypt has published revocation as lists alone since 2025-08-06.
 - **`renewal`** — when a certificate is renewed, said once: its
   `Standing` — current, renewal due, expired — the window ACME Renewal
@@ -96,9 +97,7 @@ kept apart from how it is used. Created 2026-10-13 (ADR-0033, amendment
   extensions and the signature over it, read once), which also holds the
   object identifiers written here (`certificate::oid`) and checks a P-256
   signature (`certificate::verify`); its PEM through `codec::pem` and its
-  SHA-256 through `codec::digest`. Until 2026-11-13 this capability
-  carried a reader (`Parsed`), a PEM (`pem`) and a `sha256`, `verify` and
-  `point_of` of its own (ADR-0034, amendment 2026-11-13). Every
+  SHA-256 through `codec::digest` (ADR-0034, amendment 2026-11-13). Every
   certificate here names its own key and a leaf its issuer's (key
   identifiers, RFC 7093 method 1).
 - **A node's certificate always comes from the cluster's authority**:
@@ -150,7 +149,8 @@ Mounted beside `.src` (ADR-0049):
 ## What it is not
 
 Not usage: presenting and verifying a certificate is
-`xmip-core-library-tls`. Not a provisioner in `xmip-service`, which starts
+`xmip-core-library-tls`, and a client certificate a Send Location presents
+is `xmip-core-authenticate-mutual-tls`'s presenter. Not a provisioner in `xmip-service`, which starts
 none for its own certificates (open problem 27); it serves the cluster's
 authority over ACME where `[provision.node]` says so (`internal-ca`). Not an
 OCSP responder. A provisioned key is a private PEM file in the
