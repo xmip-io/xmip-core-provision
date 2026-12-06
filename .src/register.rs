@@ -167,6 +167,27 @@ impl Register {
     ///
     /// Where it signed none such, or the register cannot be read.
     pub fn find(&self, serial: &str) -> Result<Record> {
+        self.read(&self.kept(serial)?)
+    }
+
+    /// The certificate whose serial is `serial` as it was signed, DER: what
+    /// a certificate presented as that one is held to, byte for byte, so a
+    /// serial alone never stands for it.
+    ///
+    /// # Errors
+    ///
+    /// Where it signed none such, or the register cannot be read.
+    pub fn issued(&self, serial: &str) -> Result<Vec<u8>> {
+        let path = self.kept(serial)?;
+        let text = std::fs::read_to_string(&path).map_err(|failure| failed(&path, &failure))?;
+        pem::decode("CERTIFICATE", &text)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| ProvisionError::new(format!("{} holds no certificate", path.display())))
+    }
+
+    /// Where the certificate whose serial is `serial` is kept.
+    fn kept(&self, serial: &str) -> Result<PathBuf> {
         let wanted = serial.trim().trim_start_matches("0x").to_ascii_uppercase();
         let path = self.place.join(ISSUED).join(format!("{wanted}.pem"));
         if wanted.is_empty() || !wanted.bytes().all(|digit| digit.is_ascii_hexdigit()) {
@@ -180,7 +201,7 @@ impl Register {
                 self.place.display()
             )));
         }
-        self.read(&path)
+        Ok(path)
     }
 
     /// The certificate kept at `path`, with its revocation.

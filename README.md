@@ -70,6 +70,8 @@ kept apart from how it is used. Created 2026-10-13 (ADR-0033, amendment
   (`/crl`) and its issuer's certificate (`/authority.cer`); and its backup,
   the whole folder copied into an empty one, each file private. An
   `Issuer` kept in a folder records what it signs there itself.
+  `Register::issued` gives a certificate back as it was signed, DER, what
+  one presented under its serial is held to byte for byte.
 - **`crl`** — a version 2 revocation list (RFC 5280 section 5) written,
   signed and read back, its `Reason`s by RFC 5280's words. No OCSP: Let's
   Encrypt has published revocation as lists alone since 2025-08-06.

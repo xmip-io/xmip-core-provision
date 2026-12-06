@@ -101,6 +101,31 @@ fn what_an_authority_signs_is_registered_and_names_where_its_list_is() {
 }
 
 #[test]
+fn the_register_gives_back_each_certificate_as_it_was_signed_and_none_it_did_not_sign() {
+    let place = Place::new("issued");
+    let issuer = kept(&place.0);
+    let chain = leaf_of(&issuer, "r2.example");
+    let signed = pem::decode("CERTIFICATE", &chain).expect("pem")[0].clone();
+    let serial = Certificate::read(&signed).expect("read").serial_hex();
+    let register = issuer.register().expect("kept in a folder");
+    assert_eq!(
+        register.issued(&serial).expect("kept"),
+        signed,
+        "byte for byte"
+    );
+    assert_eq!(
+        register
+            .issued(&serial.to_ascii_lowercase())
+            .expect("any case"),
+        signed
+    );
+    let other = leaf_of(&kept(&Place::new("issued-other").0), "r2.example");
+    let other = Certificate::first(&other).expect("the leaf").serial_hex();
+    assert!(register.issued(&other).is_err(), "another authority's");
+    assert!(register.issued("not hex").is_err(), "no serial");
+}
+
+#[test]
 fn a_revocation_is_listed_at_once_signed_by_the_authority_and_never_twice() {
     let place = Place::new("revoke");
     let issuer = kept(&place.0);
