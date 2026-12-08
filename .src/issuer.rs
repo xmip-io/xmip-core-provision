@@ -96,9 +96,11 @@ impl Issuer {
         Self::new(self_signed(name, &key, now, lifetime)?, key)
     }
 
-    /// The authority kept in `place`, or a new one called `name` made and
-    /// kept there where it keeps none: the cluster's own (`internal-ca`) and
-    /// a web host's on this machine (`host`) alike.
+    /// The authority kept in `place`, under whatever name it was made with,
+    /// or a new one called `name` made and kept there where it keeps none:
+    /// the cluster's own (`internal-ca`) and the one this machine signs a
+    /// node's slice and certificate with (`host::authority`) alike; a web
+    /// host's is [`Self::named_or_made`]'s.
     ///
     /// Both files are private files (`secret::private_file`) in a private
     /// directory, and several makers may race for one place: two clusters'
@@ -120,12 +122,37 @@ impl Issuer {
     /// Where the files cannot be read or written, or do not hold an
     /// authority.
     pub fn kept_or_made(place: &Path, name: &str, now: i64, lifetime: i64) -> Result<Self> {
+        Self::kept_in(place, name, false, (now, lifetime))
+    }
+
+    /// [`Self::kept_or_made`], and a certificate kept that names another
+    /// authority is signed anew as `name` for the key kept and written in
+    /// its place, so an authority is never kept under a name its caller no
+    /// longer asks for: a web host's on this machine (`host::issue_into`),
+    /// whose caller states the name. Found 2026-12-08: the System Tests'
+    /// authority made on 2026-10-30 still named itself, to every browser, by
+    /// the word the System Tests retired (ADR-0028, amendment 2026-11-23).
+    /// A cluster's own authority is kept
+    /// under whatever name it was made with ([`Self::kept_or_made`]), since
+    /// every certificate it signed names it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::kept_or_made`].
+    pub fn named_or_made(place: &Path, name: &str, now: i64, lifetime: i64) -> Result<Self> {
+        Self::kept_in(place, name, true, (now, lifetime))
+    }
+
+    /// The authority kept in `place`, made named `name` where none is, and
+    /// signed anew as `name` where `named` and it names another.
+    fn kept_in(place: &Path, name: &str, named: bool, valid: (i64, i64)) -> Result<Self> {
         private_file::sweep(place).map_err(|failure| {
             ProvisionError::new(format!("sweeping {}: {failure}", place.display()))
         })?;
         private_file::directory(place).map_err(|failure| failed(place, &failure))?;
         let key = key_kept(place)?;
-        certificate_kept(place, name, &key, (now, lifetime))?;
+        let asked = named.then_some(name);
+        certificate_kept(place, (name, asked), &key, valid)?;
         Self::kept(place)
     }
 
@@ -298,10 +325,11 @@ fn key_kept(place: &Path) -> Result<KeyPair> {
 
 /// The certificate kept in `place` made one for `key`: kept where it is,
 /// signed as `name` and written never over one where none is, and written
-/// in place of one for another key.
+/// in place of one for another key, or of one naming another authority
+/// than `asked` where a name is asked.
 fn certificate_kept(
     place: &Path,
-    name: &str,
+    (name, asked): (&str, Option<&str>),
     key: &KeyPair,
     (now, lifetime): (i64, i64),
 ) -> Result<()> {
@@ -310,7 +338,9 @@ fn certificate_kept(
     let mut last = None;
     for _ in 0..TRIES {
         let other = match std::fs::read_to_string(&path) {
-            Ok(text) if for_key(&text, &public) => return Ok(()),
+            Ok(text) if for_key(&text, &public) && asked.is_none_or(|it| names(&text, it)) => {
+                return Ok(());
+            }
             Ok(_) => true,
             Err(failure) if failure.kind() == ErrorKind::NotFound => false,
             Err(failure) => return Err(failed(&path, &failure)),
@@ -340,6 +370,14 @@ fn for_key(text: &str, public: &[u8]) -> bool {
         .and_then(|blocks| blocks.into_iter().next())
         .and_then(|der| Certificate::read(&der).ok())
         .is_some_and(|parsed| parsed.public_key_info == public)
+}
+
+/// Whether the first certificate of `text`, PEM, names the authority
+/// `name`, its subject's common name; one that does not read names none.
+fn names(text: &str, name: &str) -> bool {
+    Certificate::first(text)
+        .and_then(|parsed| parsed.common_name())
+        .is_ok_and(|named| named.as_deref() == Some(name))
 }
 
 #[cfg(test)]
@@ -535,6 +573,34 @@ mod tests {
         let kept = Issuer::kept_or_made(&place, "cluster", 1_800_000_000, 3600).expect("kept");
         assert_eq!(kept.key().public_key_info(), key.public_key_info());
         assert!(matching(&place), "the certificate is for the key kept");
+    }
+
+    #[test]
+    fn an_authority_kept_under_another_name_is_signed_anew_where_its_name_is_asked() {
+        let folder = Folder::new("provision-renamed");
+        let place = folder.join("authority");
+        let retired =
+            Issuer::kept_or_made(&place, "a retired name", 1_800_000_000, 3600).expect("made");
+        let key = std::fs::read_to_string(place.join(KEY)).expect("the key");
+        let common = |issuer: &Issuer| {
+            Certificate::first(issuer.certificate())
+                .and_then(|parsed| parsed.common_name())
+                .expect("read")
+        };
+
+        // Kept as it is where no name is asked, as a cluster's own is.
+        let kept = Issuer::kept_or_made(&place, "another", 1_800_000_000, 3600).expect("kept");
+        assert_eq!(kept.certificate(), retired.certificate());
+
+        // Signed anew as the name asked, for the key kept, and kept after.
+        let named = "Xmip System Tests authority";
+        let renamed = Issuer::named_or_made(&place, named, 1_800_000_000, 3600).expect("named");
+        assert_eq!(common(&renamed).as_deref(), Some(named));
+        assert_ne!(renamed.certificate(), retired.certificate());
+        assert_eq!(std::fs::read_to_string(place.join(KEY)).expect("kept"), key);
+        assert!(matching(&place), "the certificate is for the key beside it");
+        let again = Issuer::named_or_made(&place, named, 1_800_000_100, 3600).expect("again");
+        assert_eq!(again.certificate(), renamed.certificate());
     }
 
     #[test]

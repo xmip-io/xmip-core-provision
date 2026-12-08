@@ -4,7 +4,8 @@
 //! with an operator certificate the same authority signed.
 //!
 //! The authority is kept, or made where none is kept, as the cluster's own
-//! is ([`Issuer::kept_or_made`]); the host's certificate is issued anew at
+//! is, and signed anew as the name asked where it names another
+//! ([`Issuer::named_or_made`]); the host's certificate is issued anew at
 //! each call, for server authentication alone ([`Purpose::Receive`]: what a
 //! browser checks a server for), its subject and only alternative name the
 //! name the browser reaches it by — an IP address written as one, which is
@@ -44,9 +45,11 @@ pub struct Issued {
 }
 
 /// The authority kept in `authority` — made and kept there, called `name`,
-/// where none is — and a fresh key and certificate for the host `host`
-/// under it, valid from `now`, written into `folder` as [`KEY_FILE`] and
-/// [`CERTIFICATE_FILE`], each a private file in place of what was there.
+/// where none is, and signed anew as `name` for the key kept where it names
+/// another ([`Issuer::named_or_made`]) — and a fresh key and certificate for
+/// the host `host` under it, valid from `now`, written into `folder` as
+/// [`KEY_FILE`] and [`CERTIFICATE_FILE`], each a private file in place of
+/// what was there.
 ///
 /// # Errors
 ///
@@ -64,7 +67,7 @@ pub fn issue_into(
             "a host's certificate names the host a browser reaches it by",
         ));
     }
-    let authorized = self::authority(authority, name, now)?;
+    let authorized = Issuer::named_or_made(authority, name, now, seconds(AUTHORITY_LIFETIME))?;
     let written = Issued {
         certificate: folder.join(CERTIFICATE_FILE),
         key: folder.join(KEY_FILE),
@@ -138,6 +141,7 @@ impl Fresh<'_> {
 mod tests {
     use super::*;
     use codec::pem;
+    use tls::certificate::Certificate;
 
     #[test]
     fn a_host_is_issued_under_the_authority_kept_and_one_is_made_where_none_is() {
@@ -181,5 +185,26 @@ mod tests {
 
         let refused = issue_into(&authority, "x", " ", &base, 0).expect_err("no host");
         assert!(refused.message.contains("host"), "{refused}");
+    }
+
+    #[test]
+    fn a_host_is_issued_under_the_name_asked_though_the_authority_kept_named_another() {
+        // Found 2026-12-08: the System Tests' authority kept since
+        // 2026-10-30 named itself by a word retired on 2026-11-23, and every
+        // host issued under it said so to the browser.
+        let base = file::temporary::Folder::new("provision-host-renamed");
+        let authority = base.join("authority");
+        Issuer::kept_or_made(&authority, "a retired name", 1_800_000_000, 3600).expect("kept");
+        let asked = "Xmip System Tests authority";
+        let issued =
+            issue_into(&authority, asked, "127.0.0.1", &base, 1_800_000_000).expect("issued");
+
+        let anchor = std::fs::read_to_string(&issued.anchor).expect("the anchor");
+        let parsed = Certificate::first(&anchor).expect("reads");
+        assert_eq!(parsed.common_name().expect("named").as_deref(), Some(asked));
+        let chain = std::fs::read_to_string(&issued.certificate).expect("the chain");
+        let leaf = Certificate::read(&pem::decode("CERTIFICATE", &chain).expect("pem")[0])
+            .expect("the leaf");
+        assert!(leaf.signed_by(&parsed).expect("verified"), "it verifies");
     }
 }

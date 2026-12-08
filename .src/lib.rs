@@ -43,8 +43,9 @@
 //! until 2026-11-13 this capability carried a reader and a PEM of its own.
 //!
 //! **A web host on this machine** ([`host`]). An authority kept in a
-//! folder, made there where none is as the cluster's own is
-//! ([`Issuer::kept_or_made`]), issues the host a certificate for the name a
+//! folder, made there where none is as the cluster's own is, and signed
+//! anew as the name asked where it names another
+//! ([`Issuer::named_or_made`]), issues the host a certificate for the name a
 //! browser reaches it by — an IP address written as one (RFC 5280
 //! `iPAddress`) — and signs the tester's operator request, so the
 //! System Tests' web GUI is acted in with an operator certificate (ADR-0009,

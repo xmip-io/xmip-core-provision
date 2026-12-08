@@ -38,7 +38,10 @@ kept apart from how it is used. Created 2026-10-13 (ADR-0033, amendment
   authority in a folder and makes one there where none is kept — the
   key first and never over one, then a certificate for whichever key is
   kept, so racing makers all hold the same pair, both private files —
-  for `internal-ca` and `host` alike.
+  for `internal-ca` and `host` alike. `Issuer::named_or_made`, the web
+  host's, also signs the certificate anew as the name asked, for the key
+  kept, where the one kept names another; a cluster's own keeps the name it
+  was made with, since everything it signed names it.
 - **`host`** — a web host's own certificate on this machine (ADR-0009,
   amendment 2026-10-21): `issue_into` keeps or makes the authority in a
   folder and issues the host a fresh key and a certificate for server
