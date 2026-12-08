@@ -7,9 +7,11 @@
 //! is, and signed anew as the name asked where it names another
 //! ([`Issuer::named_or_made`]); the host's certificate is issued anew at
 //! each call, for server authentication alone ([`Purpose::Receive`]: what a
-//! browser checks a server for), its subject and only alternative name the
-//! name the browser reaches it by — an IP address written as one, which is
-//! what a browser checks `https://127.0.0.1` against.
+//! browser checks a server for), its subject the name the browser reaches it
+//! by — an IP address written as one, which is what a browser checks
+//! `https://127.0.0.1` against. A host on loopback is named by every name of
+//! loopback as well ([`LOOPBACK`]), so `https://localhost` reaches the same
+//! host as `https://127.0.0.1`; any other host by its own name alone.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,6 +34,12 @@ pub const CERTIFICATE_FILE: &str = "host.pem";
 /// The file its private key is written to beside it.
 pub const KEY_FILE: &str = "host.key";
 
+/// The names a browser reaches a host on loopback by: the name, IPv4's
+/// address and IPv6's. A host's certificate names all three where the host
+/// is any of them (the owner, 2026-12-08: a browser at
+/// `https://localhost:5087` was refused a certificate naming 127.0.0.1).
+pub const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
+
 /// Where [`issue_into`] wrote a host's certificate, its key, and the anchor
 /// a client of the host trusts.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,7 +57,8 @@ pub struct Issued {
 /// another ([`Issuer::named_or_made`]) — and a fresh key and certificate for
 /// the host `host` under it, valid from `now`, written into `folder` as
 /// [`KEY_FILE`] and [`CERTIFICATE_FILE`], each a private file in place of
-/// what was there.
+/// what was there. Its subject is `host`, and its alternative names `host`
+/// and, where `host` is on loopback, every name of [`LOOPBACK`].
 ///
 /// # Errors
 ///
@@ -73,7 +82,7 @@ pub fn issue_into(
         key: folder.join(KEY_FILE),
         anchor: authority.join(CERTIFICATE),
     };
-    let names = [host.to_string()];
+    let names = named(host);
     let fresh = Fresh {
         subject: host,
         names: &names,
@@ -82,6 +91,24 @@ pub fn issue_into(
     };
     fresh.issued_into(&authorized, now, &written)?;
     Ok(written)
+}
+
+/// The alternative names of the host `host`: `host` first, and, where it is
+/// on loopback — `localhost` in any case, or a loopback address — the rest
+/// of [`LOOPBACK`], each once.
+fn named(host: &str) -> Vec<String> {
+    let on_loopback = host.eq_ignore_ascii_case(LOOPBACK[0])
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    let mut names = vec![host.to_string()];
+    if on_loopback {
+        let others = LOOPBACK
+            .iter()
+            .filter(|name| !name.eq_ignore_ascii_case(host));
+        names.extend(others.map(|name| (*name).to_string()));
+    }
+    names
 }
 
 /// `lifetime` in whole seconds, as a certificate's validity counts it.
@@ -206,5 +233,51 @@ mod tests {
         let leaf = Certificate::read(&pem::decode("CERTIFICATE", &chain).expect("pem")[0])
             .expect("the leaf");
         assert!(leaf.signed_by(&parsed).expect("verified"), "it verifies");
+    }
+
+    /// The leaf `issue_into` wrote for `host`, DER.
+    fn leaf_for(host: &str) -> Vec<u8> {
+        let base = file::temporary::Folder::new("provision-host-names");
+        let issued = issue_into(
+            &base.join("authority"),
+            "test authority",
+            host,
+            &base,
+            1_800_000_000,
+        )
+        .expect("issued");
+        let chain = std::fs::read_to_string(&issued.certificate).expect("the chain");
+        pem::decode("CERTIFICATE", &chain).expect("pem").remove(0)
+    }
+
+    #[test]
+    fn a_host_on_loopback_is_named_localhost_and_both_loopback_addresses() {
+        // The owner, 2026-12-08: a browser at https://localhost:5087 was
+        // refused a certificate naming 127.0.0.1 alone.
+        let four = [0x87, 0x04, 127, 0, 0, 1];
+        let six = [[0x87, 0x10].as_slice(), &[0; 15], &[1]].concat();
+        for host in ["127.0.0.1", "localhost", "::1"] {
+            let leaf = leaf_for(host);
+            let read = Certificate::read(&leaf).expect("the leaf");
+            assert_eq!(read.names().expect("names"), ["localhost"], "{host}");
+            assert!(
+                leaf.windows(four.len()).any(|at| at == four),
+                "{host}: 127.0.0.1"
+            );
+            assert!(
+                leaf.windows(six.len()).any(|at| at == six.as_slice()),
+                "{host}: ::1"
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_elsewhere_is_named_by_its_own_name_alone() {
+        let leaf = leaf_for("operations.example");
+        let read = Certificate::read(&leaf).expect("the leaf");
+        assert_eq!(read.names().expect("names"), ["operations.example"]);
+        assert_eq!(named("operations.example"), ["operations.example"]);
+        assert_eq!(named("192.0.2.7"), ["192.0.2.7"]);
+        assert_eq!(named("LocalHost"), ["LocalHost", "127.0.0.1", "::1"]);
     }
 }

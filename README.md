@@ -45,8 +45,10 @@ kept apart from how it is used. Created 2026-10-13 (ADR-0033, amendment
 - **`host`** — a web host's own certificate on this machine (ADR-0009,
   amendment 2026-10-21): `issue_into` keeps or makes the authority in a
   folder and issues the host a fresh key and a certificate for server
-  authentication alone, its subject and only alternative name the name a
-  browser reaches it by, written as `host.key` and `host.pem`, private files
+  authentication alone, its subject the name a browser reaches it by and
+  its alternative names that name and, for a host on loopback, every name
+  of loopback (`LOOPBACK`: `localhost`, `127.0.0.1`, `::1`; the owner,
+  2026-12-08), written as `host.key` and `host.pem`, private files
   in place of what was there; the same authority signs the tester's
   operator request. The runtime reaches it through `xmip_operate.h` section
   21. `AUTHORITY_LIFETIME`, a year, and `HOST_LIFETIME`, thirty days, are
