@@ -208,7 +208,7 @@ mod tests {
     use super::*;
     use crate::issuer::{CERTIFICATE, KEY};
     use crate::{Draft, Usage};
-    use xcore::settings::Given;
+    use xcore::settings::given;
 
     #[test]
     fn a_keepers_two_halves_make_a_request_from_either_form_of_its_public_key() {
@@ -308,10 +308,7 @@ mod tests {
         std::fs::write(place.join(CERTIFICATE), pem::encode("CERTIFICATE", &der)).expect("pem");
         std::fs::write(place.join(KEY), key.pem().as_bytes()).expect("key");
 
-        let given = [
-            ("authority".to_string(), Given::Text("ca".to_string())),
-            ("lifetime".to_string(), Given::Text("1h".to_string())),
-        ];
+        let given = [given("authority", "ca"), given("lifetime", "1h")];
         let table = crate::read("operator", &given, &[]).expect("read");
         let asked = request("dave@example.org").expect("a request");
         let chain = sign(&table.settings, &base, &asked.request, 1_800_000_000).expect("signed");

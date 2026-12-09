@@ -253,28 +253,25 @@ fn empty_names(declaration: &Settings, settings: &Read) -> Option<Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xcore::settings::given;
 
     const SOURCE_A: &Settings = &Settings {
         technology: "xmip-core-provision-example",
         settings: &[NAMES],
     };
 
-    fn text(key: &str, value: &str) -> (String, Given) {
-        (key.to_string(), Given::Text(value.to_string()))
-    }
-
     #[test]
     fn every_declaration_here_is_sound() {
-        assert!(FILES.problems().is_empty(), "{:?}", FILES.problems());
-        assert!(OPERATOR.problems().is_empty(), "{:?}", OPERATOR.problems());
-        assert!(SOURCE_A.problems().is_empty(), "{:?}", SOURCE_A.problems());
+        FILES.assert_sound();
+        OPERATOR.assert_sound();
+        SOURCE_A.assert_sound();
     }
 
     #[test]
     fn a_named_source_reads_its_own_settings_and_its_names() {
         let given = [
-            text(SOURCE, SOURCE_A.technology),
-            text("names", "a.example, b.example,"),
+            given(SOURCE, SOURCE_A.technology),
+            given("names", "a.example, b.example,"),
         ];
         let read = read("node", &given, &[SOURCE_A]).expect("read");
         assert_eq!(read.purpose, Purpose::Node);
@@ -284,10 +281,10 @@ mod tests {
 
     #[test]
     fn a_table_without_a_source_is_files_and_what_is_missing_is_named() {
-        let refused = read("receive", &[text("certificate", "c.pem")], &[]).expect_err("key");
+        let refused = read("receive", &[given("certificate", "c.pem")], &[]).expect_err("key");
         assert_eq!(refused.0.len(), 1);
         assert_eq!(refused.0[0].setting(), "key");
-        let given = [text("certificate", "c.pem"), text("key", "k.pem")];
+        let given = [given("certificate", "c.pem"), given("key", "k.pem")];
         assert_eq!(
             read("receive", &given, &[]).expect("files").technology,
             CAPABILITY
@@ -296,14 +293,14 @@ mod tests {
 
     #[test]
     fn the_operator_table_names_an_authority_and_no_source_and_its_lifetime_defaults() {
-        let table = read_operator(&[text("authority", "ca")]);
+        let table = read_operator(&[given("authority", "ca")]);
         assert_eq!(table.purpose, Purpose::Operator);
         assert_eq!(table.settings.duration("lifetime"), OPERATOR_LIFETIME);
-        let given = [text("authority", "ca"), text("lifetime", "8h")];
-        let table = read_operator(&given);
+        let lifetime = [given("authority", "ca"), given("lifetime", "8h")];
+        let table = read_operator(&lifetime);
         assert_eq!(table.settings.duration("lifetime").as_secs(), 8 * 3600);
-        let given = [text(SOURCE, SOURCE_A.technology), text("authority", "ca")];
-        let refused = read("operator", &given, &[SOURCE_A]).expect_err("a source");
+        let sourced = [given(SOURCE, SOURCE_A.technology), given("authority", "ca")];
+        let refused = read("operator", &sourced, &[SOURCE_A]).expect_err("a source");
         assert!(refused.0[0].to_string().contains("source"), "{refused:?}");
         let refused = read("operator", &[], &[]).expect_err("no authority");
         assert_eq!(refused.0[0].setting(), "authority");
@@ -315,14 +312,14 @@ mod tests {
 
     #[test]
     fn an_unlinked_source_an_unknown_purpose_and_empty_names_are_refused_in_words() {
-        let refused = read("edge", &[text(SOURCE, "elsewhere")], &[SOURCE_A]).expect_err("no");
+        let refused = read("edge", &[given(SOURCE, "elsewhere")], &[SOURCE_A]).expect_err("no");
         let said: Vec<String> = refused.0.iter().map(ToString::to_string).collect();
         assert!(said[0].contains("provision.edge"), "{said:?}");
         assert!(said[1].contains(SOURCE_A.technology), "{said:?}");
-        let given = [text(SOURCE, SOURCE_A.technology), text("names", " , ")];
-        let refused = read("node", &given, &[SOURCE_A]).expect_err("empty");
+        let empty = [given(SOURCE, SOURCE_A.technology), given("names", " , ")];
+        let refused = read("node", &empty, &[SOURCE_A]).expect_err("empty");
         assert!(refused.0[0].to_string().contains("no DNS name"));
-        let refused = read("node", &[text(SOURCE, SOURCE_A.technology)], &[SOURCE_A]);
+        let refused = read("node", &[given(SOURCE, SOURCE_A.technology)], &[SOURCE_A]);
         assert!(
             refused.expect_err("missing").0[0]
                 .to_string()
@@ -345,7 +342,10 @@ mod tests {
                 },
             ],
         };
-        let public = [text(SOURCE, PUBLIC.technology), text("names", "r1.example")];
+        let public = [
+            given(SOURCE, PUBLIC.technology),
+            given("names", "r1.example"),
+        ];
         let refused = read("node", &public, &[PUBLIC]).expect_err("a public authority");
         assert!(refused.0[0].to_string().contains("cluster"), "{refused:?}");
         assert!(
@@ -353,7 +353,7 @@ mod tests {
             "the public server side"
         );
         let mut anchored = public.to_vec();
-        anchored.push(text(ANCHORS, "anchor.pem"));
+        anchored.push(given(ANCHORS, "anchor.pem"));
         assert!(
             read("node", &anchored, &[PUBLIC]).is_ok(),
             "the cluster's anchor"
