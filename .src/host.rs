@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::issuer::CERTIFICATE;
-use crate::{Issuer, KeyPair, ProvisionError, Purpose, Result};
+use crate::{Issuer, KeyPair, ProvisionError, Purpose, Result, lifetime_seconds};
 
 /// How long an authority made here is valid: a year. The assistant's draft
 /// of 2026-10-21, for the owner to strike.
@@ -76,7 +76,8 @@ pub fn issue_into(
             "a host's certificate names the host a browser reaches it by",
         ));
     }
-    let authorized = Issuer::named_or_made(authority, name, now, seconds(AUTHORITY_LIFETIME))?;
+    let authorized =
+        Issuer::named_or_made(authority, name, now, lifetime_seconds(AUTHORITY_LIFETIME))?;
     let written = Issued {
         certificate: folder.join(CERTIFICATE_FILE),
         key: folder.join(KEY_FILE),
@@ -111,7 +112,6 @@ fn named(host: &str) -> Vec<String> {
     names
 }
 
-/// `lifetime` in whole seconds, as a certificate's validity counts it.
 /// The cluster's authority kept in `place`, made there named `name` and
 /// valid from `now` for [`AUTHORITY_LIFETIME`] where none is kept.
 ///
@@ -119,11 +119,7 @@ fn named(host: &str) -> Vec<String> {
 ///
 /// Where it cannot be read or made, in words.
 pub fn authority(place: &Path, name: &str, now: i64) -> Result<Issuer> {
-    Issuer::kept_or_made(place, name, now, seconds(AUTHORITY_LIFETIME))
-}
-
-pub(crate) fn seconds(lifetime: Duration) -> i64 {
-    i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX / 2)
+    Issuer::kept_or_made(place, name, now, lifetime_seconds(AUTHORITY_LIFETIME))
 }
 
 /// A fresh key and the certificate an authority issues for it: what a host
@@ -152,7 +148,7 @@ impl Fresh<'_> {
             self.names,
             self.purpose,
             now,
-            now.saturating_add(seconds(self.lifetime)),
+            now.saturating_add(lifetime_seconds(self.lifetime)),
         )?;
         let failed = |path: &Path, failure: std::io::Error| {
             ProvisionError::new(format!("writing {}: {failure}", path.display()))
@@ -181,8 +177,8 @@ mod tests {
             &base,
             1_800_000_000,
         )
-        .expect("one");
-        let anchor = std::fs::read_to_string(&first.anchor).expect("the anchor");
+        .expect("the first issue should succeed");
+        let anchor = std::fs::read_to_string(&first.anchor).expect("the anchor should read");
         let again = issue_into(
             &authority,
             "test authority",
@@ -190,27 +186,32 @@ mod tests {
             &base,
             1_800_000_000,
         )
-        .expect("two");
+        .expect("the second issue should succeed");
         assert_eq!(
-            std::fs::read_to_string(&again.anchor).expect("kept"),
+            std::fs::read_to_string(&again.anchor).expect("the anchor should be kept"),
             anchor
         );
 
-        let chain = std::fs::read_to_string(&again.certificate).expect("the chain");
+        let chain = std::fs::read_to_string(&again.certificate).expect("the chain should read");
         assert!(chain.ends_with(&anchor), "the leaf, then the authority");
-        let leaf = pem::decode("CERTIFICATE", &chain).expect("pem").remove(0);
-        assert!(crate::serves(&leaf, Purpose::Receive).expect("read"));
-        assert!(!crate::serves(&leaf, Purpose::Operator).expect("read"));
+        let leaf = pem::decode("CERTIFICATE", &chain)
+            .expect("the chain should be PEM")
+            .remove(0);
+        assert!(crate::serves(&leaf, Purpose::Receive).expect("the leaf's usage should read"));
+        assert!(!crate::serves(&leaf, Purpose::Operator).expect("the leaf's usage should read"));
         let ip = [0x87, 0x04, 127, 0, 0, 1];
         assert!(
             leaf.windows(ip.len()).any(|at| at == ip),
             "an iPAddress name"
         );
-        let key = std::fs::read_to_string(&again.key).expect("the key");
-        let public = KeyPair::from_pem(&key).expect("a key").public_key_info();
+        let key = std::fs::read_to_string(&again.key).expect("the key should read");
+        let public = KeyPair::from_pem(&key)
+            .expect("the key should be a key pair")
+            .public_key_info();
         assert!(leaf.windows(public.len()).any(|at| at == public.as_slice()));
 
-        let refused = issue_into(&authority, "x", " ", &base, 0).expect_err("no host");
+        let refused =
+            issue_into(&authority, "x", " ", &base, 0).expect_err("a blank host should be refused");
         assert!(refused.message.contains("host"), "{refused}");
     }
 
@@ -221,18 +222,31 @@ mod tests {
         // host issued under it said so to the browser.
         let base = file::temporary::Folder::new("provision-host-renamed");
         let authority = base.join("authority");
-        Issuer::kept_or_made(&authority, "a retired name", 1_800_000_000, 3600).expect("kept");
+        Issuer::kept_or_made(&authority, "a retired name", 1_800_000_000, 3600)
+            .expect("the authority should be kept or made");
         let asked = "Xmip System Tests authority";
-        let issued =
-            issue_into(&authority, asked, "127.0.0.1", &base, 1_800_000_000).expect("issued");
+        let issued = issue_into(&authority, asked, "127.0.0.1", &base, 1_800_000_000)
+            .expect("the certificate should issue");
 
-        let anchor = std::fs::read_to_string(&issued.anchor).expect("the anchor");
-        let parsed = Certificate::first(&anchor).expect("reads");
-        assert_eq!(parsed.common_name().expect("named").as_deref(), Some(asked));
-        let chain = std::fs::read_to_string(&issued.certificate).expect("the chain");
-        let leaf = Certificate::read(&pem::decode("CERTIFICATE", &chain).expect("pem")[0])
-            .expect("the leaf");
-        assert!(leaf.signed_by(&parsed).expect("verified"), "it verifies");
+        let anchor = std::fs::read_to_string(&issued.anchor).expect("the anchor should read");
+        let parsed = Certificate::first(&anchor).expect("the anchor should parse");
+        assert_eq!(
+            parsed
+                .common_name()
+                .expect("the anchor should be named")
+                .as_deref(),
+            Some(asked)
+        );
+        let chain = std::fs::read_to_string(&issued.certificate).expect("the chain should read");
+        let leaf = Certificate::read(
+            &pem::decode("CERTIFICATE", &chain).expect("the chain should be PEM")[0],
+        )
+        .expect("the leaf should read");
+        assert!(
+            leaf.signed_by(&parsed)
+                .expect("the signature should verify"),
+            "it verifies"
+        );
     }
 
     /// The leaf `issue_into` wrote for `host`, DER.
@@ -245,9 +259,11 @@ mod tests {
             &base,
             1_800_000_000,
         )
-        .expect("issued");
-        let chain = std::fs::read_to_string(&issued.certificate).expect("the chain");
-        pem::decode("CERTIFICATE", &chain).expect("pem").remove(0)
+        .expect("the certificate should issue");
+        let chain = std::fs::read_to_string(&issued.certificate).expect("the chain should read");
+        pem::decode("CERTIFICATE", &chain)
+            .expect("the chain should be PEM")
+            .remove(0)
     }
 
     #[test]
@@ -258,8 +274,12 @@ mod tests {
         let six = [[0x87, 0x10].as_slice(), &[0; 15], &[1]].concat();
         for host in ["127.0.0.1", "localhost", "::1"] {
             let leaf = leaf_for(host);
-            let read = Certificate::read(&leaf).expect("the leaf");
-            assert_eq!(read.names().expect("names"), ["localhost"], "{host}");
+            let read = Certificate::read(&leaf).expect("the leaf should read");
+            assert_eq!(
+                read.names().expect("the names should read"),
+                ["localhost"],
+                "{host}"
+            );
             assert!(
                 leaf.windows(four.len()).any(|at| at == four),
                 "{host}: 127.0.0.1"
@@ -274,8 +294,11 @@ mod tests {
     #[test]
     fn a_host_elsewhere_is_named_by_its_own_name_alone() {
         let leaf = leaf_for("operations.example");
-        let read = Certificate::read(&leaf).expect("the leaf");
-        assert_eq!(read.names().expect("names"), ["operations.example"]);
+        let read = Certificate::read(&leaf).expect("the leaf should read");
+        assert_eq!(
+            read.names().expect("the names should read"),
+            ["operations.example"]
+        );
         assert_eq!(named("operations.example"), ["operations.example"]);
         assert_eq!(named("192.0.2.7"), ["192.0.2.7"]);
         assert_eq!(named("LocalHost"), ["LocalHost", "127.0.0.1", "::1"]);

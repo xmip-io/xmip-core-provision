@@ -308,7 +308,7 @@ impl Register {
         let last = std::fs::read(&path)
             .ok()
             .and_then(|kept| crl::read(&kept).ok())
-            .map_or(0, |listed| listed.number);
+            .map_or_default(|listed| listed.number);
         let number = xcore::clock::serial(last, i128::from(now));
         let der = crl::write(name, key, &revoked, number, (now, now + LIST_LIFETIME))?;
         private_file::replace_readable(&path, &der).map_err(|failure| failed(&path, &failure))?;

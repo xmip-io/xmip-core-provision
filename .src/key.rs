@@ -142,18 +142,19 @@ mod tests {
 
     #[test]
     fn a_key_signs_both_ways_and_survives_its_pem() {
-        let key = KeyPair::generate().expect("a key");
-        let again = KeyPair::from_pem(&key.pem()).expect("read back");
+        let key = KeyPair::generate().expect("a key pair should generate");
+        let again = KeyPair::from_pem(&key.pem()).expect("the key should read back");
         assert_eq!(key.point(), again.point());
         assert_eq!(key.point().len(), 65);
 
-        let signature = again.sign(b"signed").expect("signs");
+        let signature = again.sign(b"signed").expect("the key should sign");
         assert!(tls::certificate::verify(key.point(), b"signed", &signature));
         assert!(!tls::certificate::verify(key.point(), b"other", &signature));
-        let fixed = SigningKey::sign(&again, b"signed").expect("signs");
+        let fixed = SigningKey::sign(&again, b"signed").expect("the key should sign");
         assert_eq!(fixed.len(), 64);
         assert_eq!(SigningKey::algorithm(&again), Algorithm::Es256);
-        let public = jose::jwk::Key::p256_point(None, key.point()).expect("a P-256 key");
+        let public =
+            jose::jwk::Key::p256_point(None, key.point()).expect("the point should be a P-256 key");
         assert!(public.verifies(b"signed", &fixed));
         assert!(!public.verifies(b"other", &fixed));
         assert!(format!("{key:?}").contains("not shown"));
@@ -161,7 +162,8 @@ mod tests {
 
     #[test]
     fn a_pem_without_a_key_is_refused_in_words() {
-        let refused = KeyPair::from_pem("nothing").expect_err("no key");
+        let refused =
+            KeyPair::from_pem("nothing").expect_err("text without a key should be refused");
         assert!(refused.message.contains("PRIVATE KEY"), "{refused}");
     }
 }

@@ -24,7 +24,7 @@ use secret::private_file;
 
 use crate::node::{ANCHORS_FILE, CERTIFICATE_FILE, KEY_FILE, NODE_LIFETIME, reached_by};
 use crate::operator::REQUEST_LABEL;
-use crate::{Issuer, KeyPair, ProvisionError, Purpose, Result, csr};
+use crate::{Issuer, KeyPair, ProvisionError, Purpose, Result, csr, lifetime_seconds};
 use codec::pem;
 use tls::certificate::Certificate;
 
@@ -122,6 +122,11 @@ pub fn request_into(node: &str, names: &[String], folder: &Path) -> Result<Reque
         .map_err(|failure| failed(&written.key, &failure))?;
     let text = pem::encode(REQUEST_LABEL, &der);
     if let Err(failure) = private_file::create_readable(&written.request, text.as_bytes()) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the request's failure is the one told; a key left behind is named by the \
+                      next request, which refuses while it is there"
+        )]
         let _ = std::fs::remove_file(&written.key);
         return Err(failed(&written.request, &failure));
     }
@@ -157,8 +162,8 @@ pub fn sign(authority: &Path, text: &str, expected: &[String], now: i64) -> Resu
         )));
     }
     let issuer = Issuer::kept(authority)?;
-    let lifetime = i64::try_from(NODE_LIFETIME.as_secs()).unwrap_or(i64::MAX / 2);
-    let chain = issuer.sign(der, Purpose::Node, now, now.saturating_add(lifetime))?;
+    let not_after = now.saturating_add(lifetime_seconds(NODE_LIFETIME));
+    let chain = issuer.sign(der, Purpose::Node, now, not_after)?;
     let leaf = Certificate::first(&chain)?;
     Ok(Signed {
         serial: leaf.serial_hex(),
@@ -199,11 +204,13 @@ pub fn import(text: &str, folder: &Path, now: i64) -> Result<Imported> {
         .transpose()?
         .ok_or_else(|| ProvisionError::new(format!("{REQUEST_FILE} holds no request")))?;
 
-    let chain: Vec<Certificate> = pem::decode("CERTIFICATE", text)?
+    let ders = pem::decode("CERTIFICATE", text)?;
+    let chain: Vec<Certificate> = ders
         .iter()
         .map(|der| Certificate::read(der))
         .collect::<tls::Result<_>>()?;
-    let (Some(leaf), Some(root)) = (chain.first(), chain.last()) else {
+    let (Some(leaf), Some(root), Some(root_der)) = (chain.first(), chain.last(), ders.last())
+    else {
         return Err(ProvisionError::new("the file holds no CERTIFICATE"));
     };
     if chain.len() < 2 {
@@ -246,12 +253,11 @@ pub fn import(text: &str, folder: &Path, now: i64) -> Result<Imported> {
             "the chain does not end at an authority that signed itself",
         ));
     }
-    let root_der = pem::decode("CERTIFICATE", text)?.pop().unwrap_or_default();
     let anchors = folder.join(ANCHORS_FILE);
     let anchor_taken = !anchors.exists();
     if !anchor_taken {
         let held = pem::decode("CERTIFICATE", &read_text(&anchors)?)?;
-        if !held.contains(&root_der) {
+        if !held.contains(root_der) {
             return Err(ProvisionError::new(format!(
                 "the chain does not reach the anchors this node holds, {}",
                 anchors.display()
@@ -266,7 +272,7 @@ pub fn import(text: &str, folder: &Path, now: i64) -> Result<Imported> {
         serial: leaf.serial_hex(),
         not_after: leaf.not_after,
         renew_at: crate::renewal_moment(leaf.not_before, leaf.not_after),
-        anchor_fingerprint: crate::fingerprint(&root_der),
+        anchor_fingerprint: crate::fingerprint(root_der),
         anchor_taken,
     };
     let write = |path: &Path, bytes: &[u8]| {
@@ -277,7 +283,7 @@ pub fn import(text: &str, folder: &Path, now: i64) -> Result<Imported> {
     if anchor_taken {
         write(
             &imported.anchors,
-            pem::encode("CERTIFICATE", &root_der).as_bytes(),
+            pem::encode("CERTIFICATE", root_der).as_bytes(),
         )?;
     }
     for done in [folder.join(REQUEST_FILE), next_key] {
@@ -292,15 +298,13 @@ fn host_name(name: &str) -> Result<()> {
     let plain = name
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.');
-    if name.parse::<std::net::IpAddr>().is_ok()
-        || (!name.is_empty() && name.len() <= NAME_LONGEST && plain && !name.starts_with('.'))
-    {
-        Ok(())
-    } else {
-        Err(ProvisionError::new(format!(
+    (name.parse::<std::net::IpAddr>().is_ok()
+        || (!name.is_empty() && name.len() <= NAME_LONGEST && plain && !name.starts_with('.')))
+    .ok_or_else(|| {
+        ProvisionError::new(format!(
             "{name:?} is not a host's name: letters, digits, hyphens and dots, or an address"
-        )))
-    }
+        ))
+    })
 }
 
 /// Whether two lists of names hold the same names, case and order aside.

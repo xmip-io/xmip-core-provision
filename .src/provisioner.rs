@@ -14,6 +14,20 @@ pub struct Provisioner {
     held: Option<Provisioned>,
 }
 
+/// The source by its technology, and what it keeps where: what it holds
+/// is shown as [`Provisioned`] shows it, the key never.
+impl std::fmt::Debug for Provisioner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Provisioner")
+            .field("source", &self.source.technology())
+            .field("purpose", &self.purpose)
+            .field("names", &self.names)
+            .field("place", &self.place)
+            .field("held", &self.held)
+            .finish()
+    }
+}
+
 impl Provisioner {
     /// A provisioner for `purpose` and `names` from `source`, keeping what
     /// it obtains in `place`.

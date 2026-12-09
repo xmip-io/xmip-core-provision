@@ -2,8 +2,18 @@
 //! it is renewed: what renewal is timed by, whatever lifetime its issuer
 //! chose.
 
+use std::time::Duration;
+
 use crate::Result;
 use tls::certificate::Certificate;
+
+/// `lifetime` in whole seconds, as a certificate's validity counts it: a
+/// lifetime past what that counts is held at half its ceiling, so a moment
+/// it is added to stays one.
+#[must_use]
+pub fn lifetime_seconds(lifetime: Duration) -> i64 {
+    i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX / 2)
+}
 
 /// A certificate's `notBefore` and `notAfter`, seconds since the epoch.
 ///

@@ -105,7 +105,7 @@ pub use provisioner::Provisioner;
 pub use purpose::Purpose;
 pub use source::{Order, Source};
 pub use usage::{serves, serves_read};
-pub use validity::{renewal_moment, validity};
+pub use validity::{lifetime_seconds, renewal_moment, validity};
 
 /// The result of provisioning.
 pub type Result<T> = core::result::Result<T, ProvisionError>;

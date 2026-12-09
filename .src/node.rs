@@ -119,28 +119,35 @@ mod tests {
             &folder,
             1_800_000_000,
         )
-        .expect("issued");
+        .expect("the node certificate should issue");
 
-        let anchor = std::fs::read_to_string(authority.join(CERTIFICATE)).expect("kept");
+        let anchor = std::fs::read_to_string(authority.join(CERTIFICATE))
+            .expect("the authority's certificate should be kept");
         assert_eq!(
-            std::fs::read_to_string(&issued.anchor).expect("beside the node's"),
+            std::fs::read_to_string(&issued.anchor)
+                .expect("the anchor should be beside the node's"),
             anchor
         );
-        let chain = std::fs::read_to_string(&issued.certificate).expect("the chain");
+        let chain = std::fs::read_to_string(&issued.certificate).expect("the chain should read");
         assert!(chain.ends_with(&anchor), "the leaf, then the authority");
-        let leaf = pem::decode("CERTIFICATE", &chain).expect("pem").remove(0);
-        assert!(crate::serves(&leaf, Purpose::Node).expect("read"));
+        let leaf = pem::decode("CERTIFICATE", &chain)
+            .expect("the chain should be PEM")
+            .remove(0);
+        assert!(crate::serves(&leaf, Purpose::Node).expect("the leaf's usage should read"));
         for name in ["node", "node.example", "cluster.example"] {
             assert!(
                 leaf.windows(name.len()).any(|at| at == name.as_bytes()),
                 "{name} is named"
             );
         }
-        let key = std::fs::read_to_string(&issued.key).expect("the key");
-        let public = KeyPair::from_pem(&key).expect("a key").public_key_info();
+        let key = std::fs::read_to_string(&issued.key).expect("the key should read");
+        let public = KeyPair::from_pem(&key)
+            .expect("the key should be a key pair")
+            .public_key_info();
         assert!(leaf.windows(public.len()).any(|at| at == public.as_slice()));
 
-        let refused = issue_into(&authority, "x", " ", &names, &folder, 0).expect_err("no node");
+        let refused = issue_into(&authority, "x", " ", &names, &folder, 0)
+            .expect_err("a blank node name should be refused");
         assert!(refused.message.contains("node"), "{refused}");
     }
 }

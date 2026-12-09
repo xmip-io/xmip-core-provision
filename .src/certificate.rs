@@ -170,7 +170,12 @@ impl Draft<'_> {
 /// distribution point (RFC 5280 section 4.2.1.13) and its certificate as
 /// the issuer's (section 4.2.2.1), each a URI.
 fn publication(base: &str) -> Vec<u8> {
-    let uri = |path: &str| tlv(asn1::context(6, false), format!("{base}{path}").as_bytes());
+    let uri = |path: &str| {
+        tlv(
+            asn1::context(6, false),
+            &[base.as_bytes(), path.as_bytes()].concat(),
+        )
+    };
     let full_name = tlv(asn1::context(0, true), &uri(CRL_PATH));
     let point = sequence(&[&tlv(asn1::context(0, true), &full_name)]);
     let issuers = sequence(&[&oid(CA_ISSUERS), &uri(AUTHORITY_PATH)]);
@@ -195,8 +200,8 @@ mod tests {
 
     #[test]
     fn a_signed_certificate_carries_its_validity_and_verifies_under_its_issuer() {
-        let authority = KeyPair::generate().expect("a key");
-        let leaf = KeyPair::generate().expect("a key");
+        let authority = KeyPair::generate().expect("a key pair should generate");
+        let leaf = KeyPair::generate().expect("a key pair should generate");
         let names = vec!["one.example".to_string()];
         let draft = Draft {
             subject: "one.example",
@@ -206,21 +211,28 @@ mod tests {
             not_after: 1_800_086_400,
             usage: Usage::Leaf(Purpose::Node),
         };
-        let der = draft.sign("authority", &authority).expect("signed");
+        let der = draft
+            .sign("authority", &authority)
+            .expect("the draft should sign");
 
         assert_eq!(
-            crate::validity(&der).expect("validity"),
+            crate::validity(&der).expect("the validity should read"),
             (1_800_000_000, 1_800_086_400)
         );
-        let (outer, _) = asn1::expect(&der, asn1::SEQUENCE).expect("certificate");
-        let (_, tbs_contents, after) = asn1::read(outer).expect("tbs");
+        let (outer, _) =
+            asn1::expect(&der, asn1::SEQUENCE).expect("the certificate should be a sequence");
+        let (_, tbs_contents, after) =
+            asn1::read(outer).expect("the certificate should hold its signed part");
         let tbs = &outer[..outer.len() - after.len()];
         assert_ne!(tbs_contents, [0u8; 0]);
         let (_, signature) = {
-            let (algorithm, rest) = asn1::expect(after, asn1::SEQUENCE).expect("algorithm");
+            let (algorithm, rest) =
+                asn1::expect(after, asn1::SEQUENCE).expect("the signature algorithm should follow");
             (
                 algorithm,
-                asn1::expect(rest, asn1::BIT_STRING).expect("bits").0,
+                asn1::expect(rest, asn1::BIT_STRING)
+                    .expect("the signature bits should follow")
+                    .0,
             )
         };
         assert!(tls::certificate::verify(
@@ -232,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_certificate_that_ends_before_it_starts_is_refused() {
-        let key = KeyPair::generate().expect("a key");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let draft = Draft {
             subject: "x",
             names: &[],

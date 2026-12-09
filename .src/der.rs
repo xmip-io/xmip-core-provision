@@ -9,6 +9,7 @@ use asn1::{
     object_identifier, tlv,
 };
 use codec::civil::CivilTime;
+use std::io::Write as _;
 use tls::certificate::oid::{COMMON_NAME, EC_PUBLIC_KEY, ECDSA_SHA256, P256};
 
 use crate::{ProvisionError, Result};
@@ -64,9 +65,11 @@ pub fn public_key_info(point: &[u8]) -> Vec<u8> {
 /// # Errors
 ///
 /// Where `info` is not a P-256 key.
-pub fn key_identifier(info: &[u8]) -> Result<Vec<u8>> {
+pub fn key_identifier(info: &[u8]) -> Result<[u8; 20]> {
     let point = tls::certificate::point_of(info)?;
-    Ok(codec::digest::sha256(&point)[..20].to_vec())
+    let mut identifier = [0; 20];
+    identifier.copy_from_slice(&codec::digest::sha256(&point)[..20]);
+    Ok(identifier)
 }
 
 /// The alternative names `names` are: an IP address an `iPAddress`, its
@@ -102,25 +105,33 @@ pub fn extension(arcs: &[u32], critical: bool, value: &[u8]) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// Where `unix` is before the epoch.
+/// Where `unix` is before the epoch, or past what the system's clock counts.
 pub fn time(unix: i64) -> Result<Vec<u8>> {
     let seconds =
         u64::try_from(unix).map_err(|_| ProvisionError::new("a certificate time before 1970"))?;
-    let at = CivilTime::from_system_time(
-        std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
-    );
-    let clock = format!(
-        "{:02}{:02}{:02}{:02}{:02}Z",
-        at.month, at.day, at.hour, at.minute, at.second
-    );
-    Ok(if at.year < 2050 {
-        tlv(UTC_TIME, format!("{:02}{clock}", at.year % 100).as_bytes())
+    let at = std::time::UNIX_EPOCH
+        .checked_add(std::time::Duration::from_secs(seconds))
+        .map(CivilTime::from_system_time)
+        .ok_or_else(|| ProvisionError::new("a certificate time past what this clock counts"))?;
+    let (tag, year, width) = if at.year < 2050 {
+        (UTC_TIME, at.year % 100, 2)
     } else {
-        tlv(
-            asn1::GENERALIZED_TIME,
-            format!("{:04}{clock}", at.year).as_bytes(),
+        (asn1::GENERALIZED_TIME, at.year, 4)
+    };
+    // Written on the stack: an i64 year has at most 19 digits, and the
+    // month, day, hour, minute, second and `Z` eleven bytes more.
+    let mut text = [0_u8; 32];
+    let left = {
+        let mut cursor = &mut text[..];
+        write!(
+            cursor,
+            "{year:0width$}{:02}{:02}{:02}{:02}{:02}Z",
+            at.month, at.day, at.hour, at.minute, at.second
         )
-    })
+        .map_err(|failure| ProvisionError::new(format!("writing a certificate time: {failure}")))?;
+        cursor.len()
+    };
+    Ok(tlv(tag, &text[..text.len() - left]))
 }
 
 #[cfg(test)]
@@ -131,12 +142,16 @@ mod tests {
     #[test]
     fn a_time_is_utc_time_before_2050_and_generalized_from_it() {
         for unix in [0, 1_791_849_600, 2_524_608_000, 4_102_444_800] {
-            let written = time(unix).expect("written");
-            let (tag, contents, _) = asn1::read(&written).expect("read");
-            assert_eq!(certificate::time(tag, contents).expect("time"), unix);
+            let written = time(unix).expect("the time should write");
+            let (tag, contents, _) =
+                asn1::read(&written).expect("the written DER should read back");
+            assert_eq!(
+                certificate::time(tag, contents).expect("the time should read"),
+                unix
+            );
         }
         assert_eq!(
-            time(2_524_608_000).expect("2050")[0],
+            time(2_524_608_000).expect("a time in 2050 should write")[0],
             asn1::GENERALIZED_TIME
         );
         assert!(time(-1).is_err());
@@ -146,7 +161,8 @@ mod tests {
     fn alternative_names_are_read_back_and_a_foreign_key_is_refused() {
         let names = vec!["a.example".to_string(), "b.example".to_string()];
         assert_eq!(
-            certificate::dns_names(&alternative_names(&names)).expect("read"),
+            certificate::dns_names(&alternative_names(&names))
+                .expect("the written DER should read back"),
             names
         );
         let foreign = sequence(&[&sequence(&[&oid(&[1, 2, 840, 113_549, 1, 1, 1])])]);
@@ -161,8 +177,9 @@ mod tests {
             "h.example".to_string(),
         ];
         let written = alternative_names(&names);
-        let (contents, _) = asn1::expect(&written, SEQUENCE).expect("a sequence");
-        let entries = asn1::read_all(contents).expect("names");
+        let (contents, _) =
+            asn1::expect(&written, SEQUENCE).expect("the names should be a sequence");
+        let entries = asn1::read_all(contents).expect("the names should read");
         let mut loopback = [0u8; 16];
         loopback[15] = 1;
         assert_eq!(
@@ -174,14 +191,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            certificate::dns_names(&written).expect("read"),
+            certificate::dns_names(&written).expect("the written DER should read back"),
             ["h.example"]
         );
     }
 
     #[test]
     fn a_name_is_read_back_as_its_attributes() {
-        let read = certificate::text_attributes(&name("alice@example.org")).expect("read");
+        let read = certificate::text_attributes(&name("alice@example.org"))
+            .expect("the written DER should read back");
         assert_eq!(
             read,
             [(COMMON_NAME.to_vec(), "alice@example.org".to_string())]

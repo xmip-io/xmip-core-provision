@@ -125,6 +125,9 @@ mod tests {
     fn the_window_opens_at_two_thirds_and_closes_at_three_quarters() {
         assert_eq!(window(0, 90 * 86_400), (60 * 86_400, 67 * 86_400 + 43_200));
         assert!(halves("no dot").is_err());
-        assert_eq!(halves("AQI.Aw").expect("halves"), (vec![1, 2], vec![3]));
+        assert_eq!(
+            halves("AQI.Aw").expect("the identifier should halve"),
+            (vec![1, 2], vec![3])
+        );
     }
 }
