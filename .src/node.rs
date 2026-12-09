@@ -17,8 +17,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::error::{failed, writing};
 use crate::host::{Fresh, Issued};
-use crate::issuer::CERTIFICATE;
 use crate::{ProvisionError, Purpose, Result};
 
 /// How long a node's certificate is valid: ninety days, the owner's,
@@ -60,8 +60,7 @@ pub fn issue_into(
     }
     let authorized = crate::host::authority(authority, name, now)?;
     let every = reached_by(node, names);
-    std::fs::create_dir_all(folder)
-        .map_err(|failure| ProvisionError::new(format!("{}: {failure}", folder.display())))?;
+    std::fs::create_dir_all(folder).map_err(|failure| failed(folder, &failure))?;
     let written = Issued {
         certificate: folder.join(CERTIFICATE_FILE),
         key: folder.join(KEY_FILE),
@@ -74,19 +73,18 @@ pub fn issue_into(
         lifetime: NODE_LIFETIME,
     };
     fresh.issued_into(&authorized, now, &written)?;
-    let anchor = std::fs::read(authority.join(CERTIFICATE)).map_err(|failure| {
-        ProvisionError::new(format!("reading the authority's certificate: {failure}"))
-    })?;
-    secret::private_file::replace(&written.anchor, &anchor).map_err(|failure| {
-        ProvisionError::new(format!("writing {}: {failure}", written.anchor.display()))
-    })?;
+    // The authority's certificate as its file holds it, read once already
+    // (`Issuer::kept`).
+    secret::private_file::replace(&written.anchor, authorized.certificate().as_bytes())
+        .map_err(|failure| writing(&written.anchor, &failure))?;
     Ok(written)
 }
 
 /// Every name a node is reached by: its own first, then each of `names`
 /// once, trimmed, an empty one passed over.
 pub(crate) fn reached_by(node: &str, names: &[String]) -> Vec<String> {
-    let mut every = vec![node.trim().to_string()];
+    let mut every = Vec::with_capacity(names.len().saturating_add(1));
+    every.push(node.trim().to_string());
     for one in names
         .iter()
         .map(|one| one.trim())
@@ -103,6 +101,7 @@ pub(crate) fn reached_by(node: &str, names: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::KeyPair;
+    use crate::issuer::CERTIFICATE;
     use codec::pem;
 
     #[test]

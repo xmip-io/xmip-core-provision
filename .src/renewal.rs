@@ -74,10 +74,10 @@ impl Standing {
 /// that picks a moment inside it still has a quarter of the life to spare.
 #[must_use]
 pub const fn window(not_before: i64, not_after: i64) -> (i64, i64) {
-    let life = not_after - not_before;
+    let life = not_after.saturating_sub(not_before);
     (
         crate::renewal_moment(not_before, not_after),
-        not_before + life / 4 * 3,
+        not_before.saturating_add((life / 4).saturating_mul(3)),
     )
 }
 

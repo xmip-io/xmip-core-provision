@@ -5,48 +5,60 @@
 //! air gap is requested, signed and imported, each step refusing in words
 //! the file it should not take.
 
-use std::path::{Path, PathBuf};
-
 use codec::pem;
-use file::temporary::Folder;
+use help::{Place, kept, leaf_of};
 use tls::certificate::Certificate;
 use xmip_core_provision::carried::{self, NEXT_KEY_FILE, REQUEST_FILE};
 use xmip_core_provision::crl::{self, Reason};
 use xmip_core_provision::renewal::{self, Standing};
-use xmip_core_provision::{Issuer, KeyPair, Purpose, node};
+use xmip_core_provision::{Issuer, KeyPair, node};
 
 const NOW: i64 = 1_800_000_000;
 
-/// A place of its own, not made yet, in a folder removed on drop.
-struct Place(
-    PathBuf,
-    #[expect(dead_code, reason = "held for its drop, which removes the folder")] Folder,
-);
+/// What the tests share, under the tests' rules: a helper's panic is the
+/// failure of the test that called it.
+#[cfg(test)]
+mod help {
+    use std::path::{Path, PathBuf};
 
-impl Place {
-    fn new(test: &str) -> Self {
-        let folder = Folder::new(&format!("provision-{test}"));
-        Self(folder.join("place"), folder)
+    use file::temporary::Folder;
+    use xmip_core_provision::{Issuer, KeyPair, Purpose};
+
+    use super::NOW;
+
+    /// A place of its own, not made yet, in a folder removed on drop.
+    pub(super) struct Place(
+        pub(super) PathBuf,
+        #[expect(dead_code, reason = "held for its drop, which removes the folder")] Folder,
+    );
+
+    impl Place {
+        pub(super) fn new(test: &str) -> Self {
+            let folder = Folder::new(&format!("provision-{test}"));
+            Self(folder.join("place"), folder)
+        }
     }
-}
 
-fn kept(place: &Path) -> Issuer {
-    Issuer::kept_or_made(place, "test cluster authority", NOW - 60, 10 * 365 * 86_400)
-        .expect("the authority should be kept or made")
-}
+    /// The authority kept in `place`, made there first if none is.
+    pub(super) fn kept(place: &Path) -> Issuer {
+        Issuer::kept_or_made(place, "test cluster authority", NOW - 60, 10 * 365 * 86_400)
+            .expect("the authority should be kept or made")
+    }
 
-fn leaf_of(issuer: &Issuer, name: &str) -> String {
-    let key = KeyPair::generate().expect("a key pair should generate");
-    issuer
-        .issue(
-            &key.public_key_info(),
-            name,
-            &[name.to_string()],
-            Purpose::Node,
-            NOW,
-            NOW + 90 * 86_400,
-        )
-        .expect("the certificate should issue")
+    /// A node's chain for `name`, signed by `issuer` for 90 days from now.
+    pub(super) fn leaf_of(issuer: &Issuer, name: &str) -> String {
+        let key = KeyPair::generate().expect("a key pair should generate");
+        issuer
+            .issue(
+                &key.public_key_info(),
+                name,
+                &[name.to_string()],
+                Purpose::Node,
+                NOW,
+                NOW + 90 * 86_400,
+            )
+            .expect("the certificate should issue")
+    }
 }
 
 #[test]

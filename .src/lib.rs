@@ -1,4 +1,15 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the certificate requests a Party sends (through an authority's \
+                  ACME finalize, or carried across an air gap), the chains it imports and \
+                  the revocation lists it fetches: a count or offset that does not fit is \
+                  refused, never a panic; the tests index what they wrote"
+    )
+)]
 
 //! Certificate provisioning (ADR-0034): where a node's certificate comes
 //! from, kept apart from how it is used.

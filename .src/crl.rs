@@ -8,7 +8,7 @@ use asn1::{BIT_STRING, ENUMERATED, INTEGER, OCTET_STRING, SEQUENCE, tlv};
 use tls::certificate::oid::{AUTHORITY_KEY_IDENTIFIER, CRL_NUMBER, CRL_REASON};
 use tls::certificate::{self, Certificate};
 
-use crate::der::{ecdsa_sha256, extension, key_identifier, sequence, time};
+use crate::der::{ecdsa_sha256, element, extension, key_identifier, sequence, time};
 use crate::{KeyPair, ProvisionError, Result};
 
 /// Why a certificate was revoked: the reasons RFC 5280 section 5.3.1 gives
@@ -205,16 +205,16 @@ pub fn write(
 /// Where it is not a revocation list, in words.
 pub fn read(der: &[u8]) -> Result<Listed> {
     let (list, _) = asn1::expect(der, SEQUENCE)?;
-    let (_, contents, after) = asn1::read(list)?;
-    let signed = list[..list.len() - after.len()].to_vec();
+    let (signed, contents, after) = element(list)?;
+    let signed = signed.to_vec();
     let (_, rest) = asn1::expect(after, SEQUENCE)?;
     let (bits, _) = asn1::expect(rest, BIT_STRING)?;
     let signature = bits.get(1..).unwrap_or_default().to_vec();
 
     let (_, rest) = asn1::expect(contents, INTEGER)?;
     let rest = asn1::read(rest)?.2;
-    let (_, _, after_issuer) = asn1::read(rest)?;
-    let issuer = rest[..rest.len() - after_issuer.len()].to_vec();
+    let (issuer, _, after_issuer) = element(rest)?;
+    let issuer = issuer.to_vec();
     let (this_tag, this, rest) = asn1::read(after_issuer)?;
     let (next_tag, next, mut rest) = asn1::read(rest)?;
     let mut listed = Listed {

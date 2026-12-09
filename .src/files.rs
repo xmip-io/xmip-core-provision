@@ -1,7 +1,7 @@
 //! An operator's own files: the source a purpose has where its table names
 //! none, which is how every certificate arrived before this capability.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use xcore::settings::Read;
 use zeroize::Zeroizing;
@@ -22,7 +22,7 @@ impl Files {
     /// The files `settings`, read through [`crate::FILES`], name, each
     /// relative to `base` — the configuration file's directory.
     #[must_use]
-    pub fn configured(settings: &Read, base: &std::path::Path) -> Self {
+    pub fn configured(settings: &Read, base: &Path) -> Self {
         let place = |name: &str| settings.optional_text(name).map(|path| base.join(path));
         Self {
             certificate: place("certificate").unwrap_or_default(),
@@ -38,12 +38,12 @@ impl Source for Files {
     }
 
     fn obtain(&self, _order: &Order<'_>) -> Result<Provisioned> {
-        let read = |path: &PathBuf| {
+        let read = |path: &Path| {
             std::fs::read_to_string(path).map_err(|failure| {
                 ProvisionError::new(format!("reading {}: {failure}", path.display()))
             })
         };
-        let anchors = self.anchors.as_ref().map(read).transpose()?;
+        let anchors = self.anchors.as_deref().map(read).transpose()?;
         Provisioned::new(
             read(&self.certificate)?,
             Zeroizing::new(read(&self.key)?),

@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use secret::private_file;
 
+use crate::error::failed;
 use crate::node::{ANCHORS_FILE, CERTIFICATE_FILE, KEY_FILE, NODE_LIFETIME, reached_by};
 use crate::operator::REQUEST_LABEL;
 use crate::{Issuer, KeyPair, ProvisionError, Purpose, Result, csr, lifetime_seconds};
@@ -103,17 +104,19 @@ pub fn request_into(node: &str, names: &[String], folder: &Path) -> Result<Reque
         key: folder.join(NEXT_KEY_FILE),
         names: every,
     };
-    if let Some(there) = [&written.key, &written.request]
-        .into_iter()
-        .find(|path| path.exists())
-    {
-        return Err(ProvisionError::new(format!(
-            "a request is waiting at {}: import its certificate, or remove {} and {} to ask \
-             again",
-            there.display(),
-            REQUEST_FILE,
-            NEXT_KEY_FILE
-        )));
+    for there in [&written.key, &written.request] {
+        if there
+            .try_exists()
+            .map_err(|failure| failed(there, &failure))?
+        {
+            return Err(ProvisionError::new(format!(
+                "a request is waiting at {}: import its certificate, or remove {} and {} to \
+                 ask again",
+                there.display(),
+                REQUEST_FILE,
+                NEXT_KEY_FILE
+            )));
+        }
     }
     let key = KeyPair::generate()?;
     let der = csr::write(&key, &written.names)?;
@@ -188,22 +191,7 @@ pub fn sign(authority: &Path, text: &str, expected: &[String], now: i64) -> Resu
 /// Where no request is waiting in `folder`, or a check does not hold; each
 /// in words, nothing changed.
 pub fn import(text: &str, folder: &Path, now: i64) -> Result<Imported> {
-    let next_key = folder.join(NEXT_KEY_FILE);
-    let key = std::fs::read_to_string(&next_key).map_err(|_| {
-        ProvisionError::new(format!(
-            "no request is waiting in {}: a certificate is imported into the folder its \
-             request was made in",
-            folder.display()
-        ))
-    })?;
-    let key = KeyPair::from_pem(&zeroize::Zeroizing::new(key))?;
-    let request = read_text(&folder.join(REQUEST_FILE))?;
-    let asked = pem::decode(REQUEST_LABEL, &request)?
-        .first()
-        .map(|der| csr::read(der))
-        .transpose()?
-        .ok_or_else(|| ProvisionError::new(format!("{REQUEST_FILE} holds no request")))?;
-
+    let (key, asked) = waiting(folder)?;
     let ders = pem::decode("CERTIFICATE", text)?;
     let chain: Vec<Certificate> = ders
         .iter()
@@ -254,7 +242,9 @@ pub fn import(text: &str, folder: &Path, now: i64) -> Result<Imported> {
         ));
     }
     let anchors = folder.join(ANCHORS_FILE);
-    let anchor_taken = !anchors.exists();
+    let anchor_taken = !anchors
+        .try_exists()
+        .map_err(|failure| failed(&anchors, &failure))?;
     if !anchor_taken {
         let held = pem::decode("CERTIFICATE", &read_text(&anchors)?)?;
         if !held.contains(root_der) {
@@ -286,10 +276,34 @@ pub fn import(text: &str, folder: &Path, now: i64) -> Result<Imported> {
             pem::encode("CERTIFICATE", root_der).as_bytes(),
         )?;
     }
-    for done in [folder.join(REQUEST_FILE), next_key] {
+    for done in [folder.join(REQUEST_FILE), folder.join(NEXT_KEY_FILE)] {
         std::fs::remove_file(&done).map_err(|failure| failed(&done, &failure))?;
     }
     Ok(imported)
+}
+
+/// The key and the request waiting in `folder` for their chain.
+fn waiting(folder: &Path) -> Result<(KeyPair, csr::Requested)> {
+    let next_key = folder.join(NEXT_KEY_FILE);
+    let key = match std::fs::read_to_string(&next_key) {
+        Ok(key) => key,
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ProvisionError::new(format!(
+                "no request is waiting in {}: a certificate is imported into the folder its \
+                 request was made in",
+                folder.display()
+            )));
+        }
+        Err(failure) => return Err(failed(&next_key, &failure)),
+    };
+    let key = KeyPair::from_pem(&zeroize::Zeroizing::new(key))?;
+    let request = read_text(&folder.join(REQUEST_FILE))?;
+    let asked = pem::decode(REQUEST_LABEL, &request)?
+        .first()
+        .map(|der| csr::read(der))
+        .transpose()?
+        .ok_or_else(|| ProvisionError::new(format!("{REQUEST_FILE} holds no request")))?;
+    Ok((key, asked))
 }
 
 /// Whether `name` may be a host's name in a node's certificate: one to
@@ -320,8 +334,4 @@ fn same(one: &[String], other: &[String]) -> bool {
 
 fn read_text(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).map_err(|failure| failed(path, &failure))
-}
-
-fn failed(path: &Path, failure: &std::io::Error) -> ProvisionError {
-    ProvisionError::new(format!("{}: {failure}", path.display()))
 }

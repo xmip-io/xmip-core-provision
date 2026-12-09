@@ -16,6 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::error::writing;
 use crate::issuer::CERTIFICATE;
 use crate::{Issuer, KeyPair, ProvisionError, Purpose, Result, lifetime_seconds};
 
@@ -125,10 +126,10 @@ pub fn authority(place: &Path, name: &str, now: i64) -> Result<Issuer> {
 /// A fresh key and the certificate an authority issues for it: what a host
 /// and a node are given alike.
 pub(crate) struct Fresh<'a> {
-    pub subject: &'a str,
-    pub names: &'a [String],
-    pub purpose: Purpose,
-    pub lifetime: Duration,
+    pub(crate) subject: &'a str,
+    pub(crate) names: &'a [String],
+    pub(crate) purpose: Purpose,
+    pub(crate) lifetime: Duration,
 }
 
 impl Fresh<'_> {
@@ -150,13 +151,10 @@ impl Fresh<'_> {
             now,
             now.saturating_add(lifetime_seconds(self.lifetime)),
         )?;
-        let failed = |path: &Path, failure: std::io::Error| {
-            ProvisionError::new(format!("writing {}: {failure}", path.display()))
-        };
         secret::private_file::replace(&written.key, fresh.pem().as_bytes())
-            .map_err(|failure| failed(&written.key, failure))?;
+            .map_err(|failure| writing(&written.key, &failure))?;
         secret::private_file::replace(&written.certificate, chain.as_bytes())
-            .map_err(|failure| failed(&written.certificate, failure))
+            .map_err(|failure| writing(&written.certificate, &failure))
     }
 }
 

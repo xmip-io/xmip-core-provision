@@ -33,7 +33,7 @@ pub fn validity(der: &[u8]) -> Result<(i64, i64)> {
 /// client without ARI (<https://letsencrypt.org/2025/12/02/from-90-to-45/>).
 #[must_use]
 pub const fn renewal_moment(not_before: i64, not_after: i64) -> i64 {
-    not_before + (not_after - not_before) / 3 * 2
+    not_before.saturating_add((not_after.saturating_sub(not_before) / 3).saturating_mul(2))
 }
 
 #[cfg(test)]

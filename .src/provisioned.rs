@@ -213,8 +213,8 @@ fn sweep(place: &Path, keep: Option<&str>) -> Result<()> {
 }
 
 /// What the operating system said about `path`, as a failure naming it.
-fn failed(path: &Path) -> impl Fn(std::io::Error) -> ProvisionError + '_ {
-    move |failure| ProvisionError::new(format!("writing {}: {failure}", path.display()))
+fn failed(path: &Path) -> impl Fn(std::io::Error) -> ProvisionError {
+    move |failure| crate::error::writing(path, &failure)
 }
 
 /// A file's text, or `None` where there is no such file.

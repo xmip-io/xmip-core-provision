@@ -9,6 +9,7 @@ use std::path::Path;
 use secret::private_file;
 
 use crate::crl::Reason;
+use crate::error::failed;
 use crate::register::{Record, Register};
 use codec::pem;
 use tls::certificate::Certificate;
@@ -275,11 +276,6 @@ impl Issuer {
 /// How many times a maker writes a file of the place again, where another
 /// maker's sweep took the write or another's file landed first.
 const TRIES: usize = 5;
-
-/// `failure` at `path`, in words.
-fn failed(path: &Path, failure: &std::io::Error) -> ProvisionError {
-    ProvisionError::new(format!("{}: {failure}", path.display()))
-}
 
 /// The certificate of an authority called `name` whose key is `key`,
 /// signed by itself, valid from `now` for `lifetime` seconds; PEM.
@@ -649,6 +645,11 @@ mod tests {
         let barrier = std::sync::Barrier::new(MAKERS);
         let (start, at) = (&barrier, place.as_path());
         let made: Vec<Issuer> = std::thread::scope(|scope| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "every maker is spawned before any is joined: joined as each is \
+                          spawned, the first would wait at the barrier for makers never spawned"
+            )]
             let racing: Vec<_> = (0..MAKERS)
                 .map(|_| {
                     scope.spawn(move || {

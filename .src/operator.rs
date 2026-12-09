@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 use codec::pem;
 
+use crate::error::{failed, writing};
 use crate::{Issuer, KeyPair, Purpose, Result, csr, der, lifetime_seconds};
 
 /// The PEM label a request is written under (RFC 7468).
@@ -132,21 +133,20 @@ pub fn request_into(person: &str, folder: &Path) -> Result<Requested> {
         key: folder.join(KEY_FILE),
         request: folder.join(REQUEST_FILE),
     };
-    if let Some(there) = [&written.key, &written.request]
-        .into_iter()
-        .find(|path| path.exists())
-    {
-        return Err(crate::ProvisionError::new(format!(
-            "{} is there already; nothing is overwritten",
-            there.display()
-        )));
+    for there in [&written.key, &written.request] {
+        if there
+            .try_exists()
+            .map_err(|failure| failed(there, &failure))?
+        {
+            return Err(crate::ProvisionError::new(format!(
+                "{} is there already; nothing is overwritten",
+                there.display()
+            )));
+        }
     }
     let made = request(person)?;
-    let failed = |path: &Path, failure: std::io::Error| {
-        crate::ProvisionError::new(format!("writing {}: {failure}", path.display()))
-    };
     secret::private_file::create(&written.key, made.key.as_bytes())
-        .map_err(|failure| failed(&written.key, failure))?;
+        .map_err(|failure| writing(&written.key, &failure))?;
     if let Err(failure) = secret::private_file::create(&written.request, made.request.as_bytes()) {
         #[expect(
             clippy::let_underscore_must_use,
@@ -154,7 +154,7 @@ pub fn request_into(person: &str, folder: &Path) -> Result<Requested> {
                       next request, which refuses while it is there"
         )]
         let _ = std::fs::remove_file(&written.key);
-        return Err(failed(&written.request, failure));
+        return Err(writing(&written.request, &failure));
     }
     Ok(written)
 }

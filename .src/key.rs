@@ -46,7 +46,9 @@ impl KeyPair {
     pub fn generate() -> Result<Self> {
         let document =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
-                .map_err(|_| ProvisionError::new("generating a P-256 key failed"))?;
+                .map_err(|failure| {
+                    ProvisionError::new(format!("generating a P-256 key failed: {failure}"))
+                })?;
         Self::from_pkcs8(document.as_ref())
     }
 
@@ -109,7 +111,7 @@ impl KeyPair {
         self.asn1
             .sign(&SystemRandom::new(), message)
             .map(|signature| signature.as_ref().to_vec())
-            .map_err(|_| ProvisionError::new("signing failed"))
+            .map_err(|failure| ProvisionError::new(format!("signing failed: {failure}")))
     }
 }
 
@@ -124,7 +126,7 @@ impl SigningKey for KeyPair {
         self.fixed
             .sign(&SystemRandom::new(), input)
             .map(|signature| signature.as_ref().to_vec())
-            .map_err(|_| JoseError::new("signing failed"))
+            .map_err(|failure| JoseError::new(format!("signing failed: {failure}")))
     }
 }
 
