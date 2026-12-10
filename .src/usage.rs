@@ -39,7 +39,7 @@ mod tests {
     use crate::{Draft, KeyPair, Usage};
 
     fn leaf(purpose: Purpose) -> Vec<u8> {
-        let key = KeyPair::generate().expect("a key");
+        let key = KeyPair::generate().expect("a key pair should generate");
         Draft {
             subject: "x.example",
             names: &["x.example".to_string()],
@@ -49,19 +49,19 @@ mod tests {
             usage: Usage::Leaf(purpose),
         }
         .sign("x.example", &key)
-        .expect("signed")
+        .expect("the draft should sign")
     }
 
     #[test]
     fn a_server_only_certificate_serves_what_parties_reach_and_not_a_node() {
         let server = leaf(Purpose::Receive);
-        assert!(serves(&server, Purpose::Receive).expect("read"));
-        assert!(!serves(&server, Purpose::Node).expect("read"));
-        assert!(serves(&leaf(Purpose::Node), Purpose::Node).expect("read"));
+        assert!(serves(&server, Purpose::Receive).expect("the usage should read"));
+        assert!(!serves(&server, Purpose::Node).expect("the usage should read"));
+        assert!(serves(&leaf(Purpose::Node), Purpose::Node).expect("the usage should read"));
         let operator = leaf(Purpose::Operator);
-        assert!(serves(&operator, Purpose::Operator).expect("read"));
-        assert!(!serves(&operator, Purpose::Receive).expect("read"));
-        assert!(!serves(&operator, Purpose::Node).expect("read"));
-        assert!(!serves(&server, Purpose::Operator).expect("read"));
+        assert!(serves(&operator, Purpose::Operator).expect("the usage should read"));
+        assert!(!serves(&operator, Purpose::Receive).expect("the usage should read"));
+        assert!(!serves(&operator, Purpose::Node).expect("the usage should read"));
+        assert!(!serves(&server, Purpose::Operator).expect("the usage should read"));
     }
 }

@@ -10,6 +10,7 @@
 //! make the request), and [`sign`] for the authority's side, held to
 //! [`Purpose::Operator`]'s rules and to `[provision.operator]`.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use xcore::settings::Read;
@@ -17,7 +18,8 @@ use zeroize::Zeroizing;
 
 use codec::pem;
 
-use crate::{Issuer, KeyPair, Purpose, Result, csr, der};
+use crate::error::{failed, writing};
+use crate::{Issuer, KeyPair, Purpose, Result, csr, der, lifetime_seconds};
 
 /// The PEM label a request is written under (RFC 7468).
 pub const REQUEST_LABEL: &str = "CERTIFICATE REQUEST";
@@ -54,8 +56,8 @@ impl core::fmt::Debug for Request {
 pub fn information(person: &str, public_key: &[u8]) -> Result<Vec<u8>> {
     let subject = Purpose::person(person)?;
     let point = match public_key {
-        [0x04, ..] if public_key.len() == 65 => public_key.to_vec(),
-        _ => tls::certificate::point_of(public_key)?,
+        [0x04, ..] if public_key.len() == 65 => Cow::Borrowed(public_key),
+        _ => Cow::Owned(tls::certificate::point_of(public_key)?),
     };
     Ok(csr::information(
         subject,
@@ -95,7 +97,7 @@ pub fn request(person: &str) -> Result<Request> {
     let information = information(person, &key.public_key_info())?;
     let request = assemble(&information, &key.sign(&information)?)?;
     Ok(Request {
-        key: Zeroizing::new(key.pem().to_string()),
+        key: key.pem(),
         request,
     })
 }
@@ -131,24 +133,28 @@ pub fn request_into(person: &str, folder: &Path) -> Result<Requested> {
         key: folder.join(KEY_FILE),
         request: folder.join(REQUEST_FILE),
     };
-    if let Some(there) = [&written.key, &written.request]
-        .into_iter()
-        .find(|path| path.exists())
-    {
-        return Err(crate::ProvisionError::new(format!(
-            "{} is there already; nothing is overwritten.",
-            there.display()
-        )));
+    for there in [&written.key, &written.request] {
+        if there
+            .try_exists()
+            .map_err(|failure| failed(there, &failure))?
+        {
+            return Err(crate::ProvisionError::new(format!(
+                "{} is there already; nothing is overwritten",
+                there.display()
+            )));
+        }
     }
     let made = request(person)?;
-    let failed = |path: &Path, failure: std::io::Error| {
-        crate::ProvisionError::new(format!("writing {}: {failure}", path.display()))
-    };
     secret::private_file::create(&written.key, made.key.as_bytes())
-        .map_err(|failure| failed(&written.key, failure))?;
+        .map_err(|failure| writing(&written.key, &failure))?;
     if let Err(failure) = secret::private_file::create(&written.request, made.request.as_bytes()) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the request's failure is the one told; a key left behind is named by the \
+                      next request, which refuses while it is there"
+        )]
         let _ = std::fs::remove_file(&written.key);
-        return Err(failed(&written.request, failure));
+        return Err(writing(&written.request, &failure));
     }
     Ok(written)
 }
@@ -174,7 +180,7 @@ pub fn keep(path: &Path, text: &str, replace: bool) -> Result<()> {
     kept.map_err(|failure| {
         crate::ProvisionError::new(if failure.kind() == std::io::ErrorKind::AlreadyExists {
             format!(
-                "{} is there already; nothing is overwritten.",
+                "{} is there already; nothing is overwritten",
                 path.display()
             )
         } else {
@@ -199,8 +205,8 @@ pub fn sign(settings: &Read, base: &Path, text: &str, now: i64) -> Result<String
         .first()
         .ok_or_else(|| crate::ProvisionError::new(format!("the text holds no {REQUEST_LABEL}")))?;
     let issuer = Issuer::kept(&base.join(settings.text("authority")))?;
-    let lifetime = i64::try_from(settings.duration("lifetime").as_secs()).unwrap_or(i64::MAX / 2);
-    issuer.sign(der, Purpose::Operator, now, now.saturating_add(lifetime))
+    let not_after = now.saturating_add(lifetime_seconds(settings.duration("lifetime")));
+    issuer.sign(der, Purpose::Operator, now, not_after)
 }
 
 #[cfg(test)]
@@ -213,23 +219,36 @@ mod tests {
     #[test]
     fn a_keepers_two_halves_make_a_request_from_either_form_of_its_public_key() {
         // The keeper: a key whose private half this side never reads.
-        let keeper = KeyPair::generate().expect("a key");
+        let keeper = KeyPair::generate().expect("a key pair should generate");
         for public in [keeper.public_key_info(), keeper.point().to_vec()] {
-            let information = information("erin@example.org", &public).expect("information");
-            let signature = keeper.sign(&information).expect("signed");
-            let text = assemble(&information, &signature).expect("a request");
-            let der = pem::decode(REQUEST_LABEL, &text).expect("pem").remove(0);
-            let read = csr::read(&der).expect("read");
+            let information =
+                information("erin@example.org", &public).expect("the information should encode");
+            let signature = keeper
+                .sign(&information)
+                .expect("the information should sign");
+            let text = assemble(&information, &signature).expect("the request should assemble");
+            let der = pem::decode(REQUEST_LABEL, &text)
+                .expect("the text should be PEM")
+                .remove(0);
+            let read = csr::read(&der).expect("the request should read");
             assert_eq!(read.public_key_info, keeper.public_key_info());
         }
 
-        let information = information("erin@example.org", keeper.point()).expect("information");
-        let fixed = jose::jws::SigningKey::sign(&keeper, &information).expect("signed");
-        let refused = assemble(&information, &fixed).expect_err("a fixed-width signature");
+        let information =
+            information("erin@example.org", keeper.point()).expect("the information should encode");
+        let fixed = jose::jws::SigningKey::sign(&keeper, &information)
+            .expect("the information should sign");
+        let refused =
+            assemble(&information, &fixed).expect_err("a fixed-width signature should be refused");
         assert!(refused.message.contains("DER"), "{refused}");
-        let other = KeyPair::generate().expect("a key");
-        let refused = assemble(&information, &other.sign(&information).expect("signed"))
-            .expect_err("another key");
+        let other = KeyPair::generate().expect("a key pair should generate");
+        let refused = assemble(
+            &information,
+            &other
+                .sign(&information)
+                .expect("the information should sign"),
+        )
+        .expect_err("another key's signature should be refused");
         assert!(refused.message.contains("keeper"), "{refused}");
         assert!(information_refused(&[0x04; 64]));
         assert!(information_refused(b"no key"));
@@ -239,32 +258,45 @@ mod tests {
     fn a_request_is_written_into_a_folder_its_key_private_and_never_over_a_file() {
         let base = file::temporary::Folder::new("provision-request");
         let folder = base.join("phone");
-        let written = request_into("frank@example.org", &folder).expect("written");
+        let written = request_into("frank@example.org", &folder).expect("the request should write");
         assert_eq!(written.key, folder.join(KEY_FILE));
-        let key = std::fs::read_to_string(&written.key).expect("key");
+        let key = std::fs::read_to_string(&written.key).expect("the key should read");
         assert!(KeyPair::from_pem(&key).is_ok(), "the key is a PEM key");
-        let text = std::fs::read_to_string(&written.request).expect("request");
-        let der = pem::decode(REQUEST_LABEL, &text).expect("pem").remove(0);
-        let public = KeyPair::from_pem(&key).expect("key").public_key_info();
-        assert_eq!(csr::read(&der).expect("read").public_key_info, public);
+        let text = std::fs::read_to_string(&written.request).expect("the request should read");
+        let der = pem::decode(REQUEST_LABEL, &text)
+            .expect("the text should be PEM")
+            .remove(0);
+        let public = KeyPair::from_pem(&key)
+            .expect("the key should be a key pair")
+            .public_key_info();
+        assert_eq!(
+            csr::read(&der)
+                .expect("the request should read")
+                .public_key_info,
+            public
+        );
         cfg_select! {
             unix => {{
                 use std::os::unix::fs::MetadataExt;
-                let mode = std::fs::metadata(&written.key).expect("metadata").mode() & 0o777;
+                let mode = std::fs::metadata(&written.key).expect("the metadata should read").mode() & 0o777;
                 assert_eq!(mode, 0o600);
             }}
             windows => assert_eq!(
-                secret::private_file::described(&written.key).expect("described"),
-                secret::private_file::owner_only(false).expect("owner only")
+                secret::private_file::described(&written.key).expect("the protection should be described"),
+                secret::private_file::owner_only(false).expect("the owner-only protection should be described")
             ),
         }
 
-        let refused = request_into("frank@example.org", &folder).expect_err("there");
+        let refused = request_into("frank@example.org", &folder)
+            .expect_err("a second request should be refused");
         assert!(
             refused.message.contains("nothing is overwritten"),
             "{refused}"
         );
-        assert_eq!(std::fs::read_to_string(&written.key).expect("key"), key);
+        assert_eq!(
+            std::fs::read_to_string(&written.key).expect("the key should be kept"),
+            key
+        );
         let other = folder.with_file_name("other");
         assert!(request_into("CN=frank", &other).is_err());
         assert!(!other.join(KEY_FILE).exists(), "a refusal writes nothing");
@@ -274,15 +306,22 @@ mod tests {
     fn a_chain_is_replaced_where_asked_and_else_never_written_over_a_file() {
         let base = file::temporary::Folder::new("provision-keep");
         let chain = base.join("operator.pem");
-        keep(&chain, "first", false).expect("created");
-        let refused = keep(&chain, "second", false).expect_err("there already");
+        keep(&chain, "first", false).expect("the chain should be created");
+        let refused =
+            keep(&chain, "second", false).expect_err("a chain there already should be refused");
         assert!(
             refused.message.contains("nothing is overwritten"),
             "{refused}"
         );
-        assert_eq!(std::fs::read_to_string(&chain).expect("kept"), "first");
-        keep(&chain, "renewed", true).expect("replaced");
-        assert_eq!(std::fs::read_to_string(&chain).expect("kept"), "renewed");
+        assert_eq!(
+            std::fs::read_to_string(&chain).expect("the chain should be kept"),
+            "first"
+        );
+        keep(&chain, "renewed", true).expect("the chain should be replaced");
+        assert_eq!(
+            std::fs::read_to_string(&chain).expect("the chain should be kept"),
+            "renewed"
+        );
     }
 
     fn information_refused(public: &[u8]) -> bool {
@@ -293,8 +332,8 @@ mod tests {
     fn a_request_is_signed_by_the_authority_the_operator_table_names_for_its_lifetime() {
         let base = file::temporary::Folder::new("provision-operator");
         let place = base.join("ca");
-        std::fs::create_dir_all(&place).expect("made");
-        let key = KeyPair::generate().expect("a key");
+        std::fs::create_dir_all(&place).expect("the place should be made");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let der = Draft {
             subject: "cluster authority",
             names: &[],
@@ -304,23 +343,29 @@ mod tests {
             usage: Usage::Authority,
         }
         .sign("cluster authority", &key)
-        .expect("signed");
-        std::fs::write(place.join(CERTIFICATE), pem::encode("CERTIFICATE", &der)).expect("pem");
-        std::fs::write(place.join(KEY), key.pem().as_bytes()).expect("key");
+        .expect("the draft should sign");
+        std::fs::write(place.join(CERTIFICATE), pem::encode("CERTIFICATE", &der))
+            .expect("the certificate should write");
+        std::fs::write(place.join(KEY), key.pem().as_bytes()).expect("the key should write");
 
         let given = [given("authority", "ca"), given("lifetime", "1h")];
-        let table = crate::read("operator", &given, &[]).expect("read");
-        let asked = request("dave@example.org").expect("a request");
-        let chain = sign(&table.settings, &base, &asked.request, 1_800_000_000).expect("signed");
-        let leaf = pem::decode("CERTIFICATE", &chain).expect("pem").remove(0);
+        let table = crate::read("operator", &given, &[]).expect("the settings should read");
+        let asked = request("dave@example.org").expect("the request should be made");
+        let chain = sign(&table.settings, &base, &asked.request, 1_800_000_000)
+            .expect("the request should be signed");
+        let leaf = pem::decode("CERTIFICATE", &chain)
+            .expect("the text should be PEM")
+            .remove(0);
         assert_eq!(
-            crate::validity(&leaf).expect("validity"),
+            crate::validity(&leaf).expect("the validity should read"),
             (1_800_000_000, 1_800_003_600)
         );
 
-        let refused = sign(&table.settings, &base, "no request", 0).expect_err("no request");
+        let refused = sign(&table.settings, &base, "no request", 0)
+            .expect_err("text without a request should be refused");
         assert!(refused.message.contains(REQUEST_LABEL), "{refused}");
-        let refused = sign(&table.settings, &place, &asked.request, 0).expect_err("elsewhere");
+        let refused = sign(&table.settings, &place, &asked.request, 0)
+            .expect_err("an authority elsewhere should be refused");
         assert!(
             refused.message.contains("no authority is kept"),
             "{refused}"

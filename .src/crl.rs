@@ -8,7 +8,7 @@ use asn1::{BIT_STRING, ENUMERATED, INTEGER, OCTET_STRING, SEQUENCE, tlv};
 use tls::certificate::oid::{AUTHORITY_KEY_IDENTIFIER, CRL_NUMBER, CRL_REASON};
 use tls::certificate::{self, Certificate};
 
-use crate::der::{ecdsa_sha256, extension, key_identifier, sequence, time};
+use crate::der::{ecdsa_sha256, element, extension, key_identifier, sequence, time};
 use crate::{KeyPair, ProvisionError, Result};
 
 /// Why a certificate was revoked: the reasons RFC 5280 section 5.3.1 gives
@@ -205,16 +205,16 @@ pub fn write(
 /// Where it is not a revocation list, in words.
 pub fn read(der: &[u8]) -> Result<Listed> {
     let (list, _) = asn1::expect(der, SEQUENCE)?;
-    let (_, contents, after) = asn1::read(list)?;
-    let signed = list[..list.len() - after.len()].to_vec();
+    let (signed, contents, after) = element(list)?;
+    let signed = signed.to_vec();
     let (_, rest) = asn1::expect(after, SEQUENCE)?;
     let (bits, _) = asn1::expect(rest, BIT_STRING)?;
     let signature = bits.get(1..).unwrap_or_default().to_vec();
 
     let (_, rest) = asn1::expect(contents, INTEGER)?;
     let rest = asn1::read(rest)?.2;
-    let (_, _, after_issuer) = asn1::read(rest)?;
-    let issuer = rest[..rest.len() - after_issuer.len()].to_vec();
+    let (issuer, _, after_issuer) = element(rest)?;
+    let issuer = issuer.to_vec();
     let (this_tag, this, rest) = asn1::read(after_issuer)?;
     let (next_tag, next, mut rest) = asn1::read(rest)?;
     let mut listed = Listed {
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_list_is_read_back_whole_and_verifies_under_its_authority_alone() {
-        let key = KeyPair::generate().expect("a key");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let authority = Draft {
             subject: "list authority",
             names: &[],
@@ -295,7 +295,7 @@ mod tests {
             usage: Usage::Authority,
         }
         .sign("list authority", &key)
-        .expect("signed");
+        .expect("the authority should sign");
         let revoked = [
             Revoked {
                 serial: vec![0x41, 0x02],
@@ -309,40 +309,50 @@ mod tests {
             },
         ];
         let window = (1_800_000_300, 1_800_604_800);
-        let der = write(&name("list authority"), &key, &revoked, 7, window).expect("written");
-        let listed = read(&der).expect("read");
+        let der = write(&name("list authority"), &key, &revoked, 7, window)
+            .expect("the list should write");
+        let listed = read(&der).expect("the list should read");
         assert_eq!(listed.revoked, revoked);
         assert_eq!((listed.number, listed.this_update), (7, 1_800_000_300));
         assert_eq!(listed.next_update, 1_800_604_800);
-        let parsed = Certificate::read(&authority).expect("the authority");
-        assert!(listed.signed_by(&parsed).expect("checked"));
+        let parsed = Certificate::read(&authority).expect("the authority should read");
+        assert!(
+            listed
+                .signed_by(&parsed)
+                .expect("the signature should check")
+        );
         assert!(listed.names(&[0x43]).is_some());
         assert!(listed.names(&[0x44]).is_none());
 
-        let other = KeyPair::generate().expect("a key");
-        let forged = write(&name("list authority"), &other, &revoked, 8, window).expect("forged");
+        let other = KeyPair::generate().expect("a key pair should generate");
+        let forged = write(&name("list authority"), &other, &revoked, 8, window)
+            .expect("the forged list should write");
         assert!(
             !read(&forged)
-                .expect("read")
+                .expect("the list should read")
                 .signed_by(&parsed)
-                .expect("checked")
+                .expect("the signature should check")
         );
-        let empty = write(&name("list authority"), &key, &[], 9, window).expect("empty");
-        assert_eq!(read(&empty).expect("read").revoked, []);
+        let empty = write(&name("list authority"), &key, &[], 9, window)
+            .expect("the empty list should write");
+        assert_eq!(read(&empty).expect("the list should read").revoked, []);
     }
 
     #[test]
     fn a_reason_is_named_by_its_word_and_its_code() {
         for reason in Reason::ALL {
-            assert_eq!(Reason::named(reason.word()).expect("named"), reason);
             assert_eq!(
-                Reason::of_code(reason.code().into()).expect("coded"),
+                Reason::named(reason.word()).expect("every reason should be named"),
+                reason
+            );
+            assert_eq!(
+                Reason::of_code(reason.code().into()).expect("every reason should be coded"),
                 reason
             );
         }
         assert!(
             Reason::named("whim")
-                .expect_err("none")
+                .expect_err("a whim should be no reason")
                 .message
                 .contains("keyCompromise")
         );

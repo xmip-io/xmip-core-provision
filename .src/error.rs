@@ -25,6 +25,17 @@ impl core::fmt::Display for ProvisionError {
 
 impl core::error::Error for ProvisionError {}
 
+/// What reading or writing the file at `path` met, the path named: the one
+/// sentence a file's failure is told in here.
+pub(crate) fn failed(path: &std::path::Path, failure: &std::io::Error) -> ProvisionError {
+    ProvisionError::new(format!("{}: {failure}", path.display()))
+}
+
+/// What writing the file at `path` met, the path named.
+pub(crate) fn writing(path: &std::path::Path, failure: &std::io::Error) -> ProvisionError {
+    ProvisionError::new(format!("writing {}: {failure}", path.display()))
+}
+
 /// DER that is not what X.509 or PKCS #10 says.
 impl From<asn1::Asn1Error> for ProvisionError {
     fn from(error: asn1::Asn1Error) -> Self {

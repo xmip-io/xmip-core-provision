@@ -168,6 +168,10 @@ fn commit(place: &Path, generation: &str) -> Result<()> {
     let pointer = place.join(CURRENT);
     private_file::replace(&pointer, generation.as_bytes()).map_err(failed(&pointer))?;
     if let Some(before) = before.filter(|before| before != generation) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the switch is made; a generation left behind is swept at the next write"
+        )]
         let _ = std::fs::remove_dir_all(place.join(before));
     }
     Ok(())
@@ -209,8 +213,8 @@ fn sweep(place: &Path, keep: Option<&str>) -> Result<()> {
 }
 
 /// What the operating system said about `path`, as a failure naming it.
-fn failed(path: &Path) -> impl Fn(std::io::Error) -> ProvisionError + '_ {
-    move |failure| ProvisionError::new(format!("writing {}: {failure}", path.display()))
+fn failed(path: &Path) -> impl Fn(std::io::Error) -> ProvisionError {
+    move |failure| crate::error::writing(path, &failure)
 }
 
 /// A file's text, or `None` where there is no such file.
@@ -232,7 +236,7 @@ mod tests {
     use file::temporary::Folder;
 
     fn identity(subject: &str) -> Provisioned {
-        let key = KeyPair::generate().expect("a key");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let der = Draft {
             subject,
             names: &[],
@@ -242,9 +246,10 @@ mod tests {
             usage: Usage::Authority,
         }
         .sign(subject, &key)
-        .expect("signed");
+        .expect("the draft should sign");
         let chain = pem::encode("CERTIFICATE", &der);
-        Provisioned::new(chain.clone(), key.pem(), Some(chain)).expect("provisioned")
+        Provisioned::new(chain.clone(), key.pem(), Some(chain))
+            .expect("the chain and key should be provisioned")
     }
 
     fn matches(read: &Provisioned, written: &Provisioned) -> bool {
@@ -253,9 +258,9 @@ mod tests {
 
     fn generations(place: &Path) -> usize {
         std::fs::read_dir(place)
-            .expect("listed")
+            .expect("the place should list")
             .filter(|entry| {
-                let name = entry.as_ref().expect("entry").file_name();
+                let name = entry.as_ref().expect("the entry should read").file_name();
                 name.to_string_lossy().starts_with(GENERATION)
             })
             .count()
@@ -266,13 +271,13 @@ mod tests {
         cfg_select! {
             unix => {
                 use std::os::unix::fs::MetadataExt;
-                let mode = std::fs::metadata(path).expect("metadata").mode() & 0o777;
+                let mode = std::fs::metadata(path).expect("the metadata should read").mode() & 0o777;
                 let owner = if directory { "700" } else { "600" };
                 (format!("{mode:o}"), owner.to_string())
             }
             windows => (
-                private_file::described(path).expect("described"),
-                private_file::owner_only(directory).expect("owner only"),
+                private_file::described(path).expect("the protection should be described"),
+                private_file::owner_only(directory).expect("the owner-only protection should be described"),
             ),
         }
     }
@@ -281,14 +286,24 @@ mod tests {
     fn an_identity_is_read_back_whole_and_its_key_is_the_owners_alone() {
         let base = Folder::new("provisioned-whole");
         let place = base.join("node");
-        assert!(Provisioned::read(&place).expect("read").is_none());
+        assert!(
+            Provisioned::read(&place)
+                .expect("the place should read")
+                .is_none()
+        );
         let first = identity("first");
-        first.write(&place).expect("kept");
-        let read = Provisioned::read(&place).expect("read").expect("kept");
+        first
+            .write(&place)
+            .expect("the first generation should write");
+        let read = Provisioned::read(&place)
+            .expect("the place should read")
+            .expect("a generation should be kept");
         assert!(matches(&read, &first));
         assert_eq!(read.anchors, first.anchors);
 
-        let generation = current(&place).expect("current").expect("named");
+        let generation = current(&place)
+            .expect("the current generation should read")
+            .expect("a current generation should be named");
         let folder = place.join(&generation);
         let (key, owner) = access(&folder.join(KEY), false);
         assert_eq!(key, owner, "key.pem");
@@ -301,8 +316,12 @@ mod tests {
             anchors: None,
             ..identity("second")
         };
-        second.write(&place).expect("replaced");
-        let read = Provisioned::read(&place).expect("read").expect("kept");
+        second
+            .write(&place)
+            .expect("the second generation should write");
+        let read = Provisioned::read(&place)
+            .expect("the place should read")
+            .expect("a generation should be kept");
         assert!(matches(&read, &second));
         assert!(read.anchors.is_none(), "no anchors left from the first");
         assert_eq!(generations(&place), 1, "the first generation is removed");
@@ -313,26 +332,34 @@ mod tests {
         let base = Folder::new("provisioned-crash");
         let place = base.join("node");
         let old = identity("old");
-        old.write(&place).expect("kept");
+        old.write(&place).expect("the old generation should write");
 
         // A crash after the new generation is written, before the switch.
         let new = identity("new");
-        new.stage(&place).expect("staged");
-        let read = Provisioned::read(&place).expect("read").expect("kept");
+        new.stage(&place).expect("the new generation should stage");
+        let read = Provisioned::read(&place)
+            .expect("the place should read")
+            .expect("a generation should be kept");
         assert!(matches(&read, &old), "the old chain with the old key");
 
         // A crash halfway through writing one: a chain and no key.
         let half = place.join(format!("{GENERATION}00"));
-        private_file::directory(&half).expect("made");
-        private_file::create(&half.join(CHAIN), new.chain.as_bytes()).expect("chain");
-        let read = Provisioned::read(&place).expect("read").expect("kept");
+        private_file::directory(&half).expect("the folder should be made");
+        private_file::create(&half.join(CHAIN), new.chain.as_bytes())
+            .expect("the chain should write");
+        let read = Provisioned::read(&place)
+            .expect("the place should read")
+            .expect("a generation should be kept");
         assert!(matches(&read, &old), "still the old chain with the old key");
         assert_eq!(generations(&place), 3);
 
         // The next write sweeps what the crashes left and switches whole.
         let next = identity("next");
-        next.write(&place).expect("written");
-        let read = Provisioned::read(&place).expect("read").expect("kept");
+        next.write(&place)
+            .expect("the next generation should write");
+        let read = Provisioned::read(&place)
+            .expect("the place should read")
+            .expect("a generation should be kept");
         assert!(matches(&read, &next));
         assert_eq!(generations(&place), 1);
     }
@@ -341,9 +368,11 @@ mod tests {
     fn a_current_that_names_no_generation_is_refused() {
         let base = Folder::new("provisioned-pointer");
         let place = base.join("node");
-        private_file::directory(&place).expect("made");
-        private_file::replace(&place.join(CURRENT), b"../elsewhere").expect("written");
-        let refused = Provisioned::read(&place).expect_err("refused");
+        private_file::directory(&place).expect("the folder should be made");
+        private_file::replace(&place.join(CURRENT), b"../elsewhere")
+            .expect("the pointer should write");
+        let refused =
+            Provisioned::read(&place).expect_err("a pointer outside the place should be refused");
         assert!(refused.message.contains("names no generation"), "{refused}");
     }
 }

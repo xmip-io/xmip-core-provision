@@ -9,6 +9,7 @@ use std::path::Path;
 use secret::private_file;
 
 use crate::crl::Reason;
+use crate::error::failed;
 use crate::register::{Record, Register};
 use codec::pem;
 use tls::certificate::Certificate;
@@ -232,11 +233,9 @@ impl Issuer {
         if let Some(register) = &self.register {
             register.record(&der)?;
         }
-        Ok(format!(
-            "{}{}",
-            pem::encode("CERTIFICATE", &der),
-            self.certificate
-        ))
+        let mut chain = pem::encode("CERTIFICATE", &der);
+        chain.push_str(&self.certificate);
+        Ok(chain)
     }
 
     /// A certificate for what the request `der` asks, once its signature
@@ -277,11 +276,6 @@ impl Issuer {
 /// How many times a maker writes a file of the place again, where another
 /// maker's sweep took the write or another's file landed first.
 const TRIES: usize = 5;
-
-/// `failure` at `path`, in words.
-fn failed(path: &Path, failure: &std::io::Error) -> ProvisionError {
-    ProvisionError::new(format!("{}: {failure}", path.display()))
-}
 
 /// The certificate of an authority called `name` whose key is `key`,
 /// signed by itself, valid from `now` for `lifetime` seconds; PEM.
@@ -394,7 +388,7 @@ mod tests {
     use tls::certificate::text_attributes;
 
     fn authority() -> Issuer {
-        let key = KeyPair::generate().expect("a key");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let der = Draft {
             subject: "test cluster authority",
             names: &[],
@@ -404,18 +398,21 @@ mod tests {
             usage: Usage::Authority,
         }
         .sign("test cluster authority", &key)
-        .expect("signed");
-        Issuer::new(pem::encode("CERTIFICATE", &der), key).expect("an issuer")
+        .expect("the draft should sign");
+        Issuer::new(pem::encode("CERTIFICATE", &der), key)
+            .expect("the authority should make an issuer")
     }
 
     fn der_of(text: &str) -> Vec<u8> {
         pem::decode(operator::REQUEST_LABEL, text)
-            .expect("pem")
+            .expect("the text should be PEM")
             .remove(0)
     }
 
     fn leaf(chain: &str) -> Vec<u8> {
-        pem::decode("CERTIFICATE", chain).expect("pem").remove(0)
+        pem::decode("CERTIFICATE", chain)
+            .expect("the text should be PEM")
+            .remove(0)
     }
 
     fn signs(issuer: &Issuer, der: &[u8], purpose: Purpose) -> Result<String> {
@@ -425,41 +422,52 @@ mod tests {
     #[test]
     fn an_operator_request_is_signed_for_client_authentication_alone_naming_the_person() {
         let issuer = authority();
-        let request = operator::request("alice@example.org").expect("a request");
-        let chain = signs(&issuer, &der_of(&request.request), Purpose::Operator).expect("signed");
+        let request = operator::request("alice@example.org").expect("the request should be made");
+        let chain = signs(&issuer, &der_of(&request.request), Purpose::Operator)
+            .expect("the request should be signed");
         let leaf = leaf(&chain);
 
         assert!(chain.ends_with(issuer.certificate()));
-        assert!(crate::serves(&leaf, Purpose::Operator).expect("read"));
-        assert!(!crate::serves(&leaf, Purpose::Receive).expect("read"));
-        assert!(!crate::serves(&leaf, Purpose::Node).expect("read"));
+        assert!(crate::serves(&leaf, Purpose::Operator).expect("the leaf should read"));
+        assert!(!crate::serves(&leaf, Purpose::Receive).expect("the leaf should read"));
+        assert!(!crate::serves(&leaf, Purpose::Node).expect("the leaf should read"));
         assert_eq!(
-            text_attributes(&Certificate::read(&leaf).expect("read").subject).expect("name"),
+            text_attributes(
+                &Certificate::read(&leaf)
+                    .expect("the leaf should read")
+                    .subject
+            )
+            .expect("the subject should read"),
             [(COMMON_NAME.to_vec(), "alice@example.org".to_string())]
         );
         let alternative = oid(SUBJECT_ALT_NAME);
         assert!(!leaf.windows(alternative.len()).any(|at| at == alternative));
-        assert_eq!(crate::validity(&leaf).expect("validity").1, 1_800_086_400);
+        assert_eq!(
+            crate::validity(&leaf).expect("the validity should read").1,
+            1_800_086_400
+        );
         assert!(KeyPair::from_pem(&request.key).is_ok());
     }
 
     #[test]
     fn a_request_asking_more_than_an_operator_may_is_refused_in_words() {
         let issuer = authority();
-        let key = KeyPair::generate().expect("a key");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let pki = key.public_key_info();
         let signed = |information: Vec<u8>| {
-            let signature = key.sign(&information).expect("signed");
+            let signature = key.sign(&information).expect("the information should sign");
             csr::assemble(&information, &signature)
         };
 
         let both = [SERVER_AUTH, CLIENT_AUTH];
         let server = signed(csr::information("bob", &pki, &[], &both));
-        let refused = signs(&issuer, &server, Purpose::Operator).expect_err("server");
+        let refused = signs(&issuer, &server, Purpose::Operator)
+            .expect_err("a server request should be refused");
         assert!(refused.message.contains("extended key usage"), "{refused}");
 
         let host = signed(csr::information("bob", &pki, &["h.example".into()], &[]));
-        let refused = signs(&issuer, &host, Purpose::Operator).expect_err("a host");
+        let refused =
+            signs(&issuer, &host, Purpose::Operator).expect_err("a host request should be refused");
         assert!(refused.message.contains("alternative names"), "{refused}");
 
         let asked = extension(
@@ -474,29 +482,36 @@ mod tests {
             &pki,
             &tlv(asn1::context(0, true), &attribute),
         ]);
-        let refused = signs(&issuer, &signed(information), Purpose::Operator).expect_err("ca");
+        let refused = signs(&issuer, &signed(information), Purpose::Operator)
+            .expect_err("an authority request should be refused");
         assert!(refused.message.contains("authority"), "{refused}");
 
         let comma = signed(csr::information("a,b", &pki, &[], &[]));
-        let refused = signs(&issuer, &comma, Purpose::Operator).expect_err("a name");
+        let refused = signs(&issuer, &comma, Purpose::Operator)
+            .expect_err("a comma in the name should be refused");
         assert!(refused.message.contains(','), "{refused}");
     }
 
     #[test]
     fn a_request_whose_signature_does_not_verify_or_is_for_another_purpose_is_refused() {
         let issuer = authority();
-        let request = operator::request("carol").expect("a request");
+        let request = operator::request("carol").expect("the request should be made");
         let mut der = der_of(&request.request);
         let last = der.len() - 1;
         der[last] ^= 0x01;
-        let refused = signs(&issuer, &der, Purpose::Operator).expect_err("tampered");
+        let refused = signs(&issuer, &der, Purpose::Operator)
+            .expect_err("a tampered request should be refused");
         assert!(refused.message.contains("does not verify"), "{refused}");
 
         let operator = der_of(&request.request);
-        let refused = signs(&issuer, &operator, Purpose::Node).expect_err("no names");
+        let refused = signs(&issuer, &operator, Purpose::Node)
+            .expect_err("a request without names should be refused");
         assert!(refused.message.contains("no DNS name"), "{refused}");
-        let node = csr::write(&KeyPair::generate().expect("a key"), &["n.example".into()])
-            .expect("written");
+        let node = csr::write(
+            &KeyPair::generate().expect("a key pair should generate"),
+            &["n.example".into()],
+        )
+        .expect("the request should write");
         assert!(signs(&issuer, &node, Purpose::Node).is_ok());
         assert!(signs(&issuer, &node, Purpose::Operator).is_err());
     }
@@ -505,25 +520,32 @@ mod tests {
     fn an_authority_not_kept_is_refused_and_one_kept_is_read() {
         let folder = Folder::new("provision-issuer");
         let place = folder.join("authority");
-        let refused = Issuer::kept(&place).expect_err("nothing kept");
+        let refused = Issuer::kept(&place).expect_err("an empty place should hold no authority");
         assert!(
             refused.message.contains("no authority is kept"),
             "{refused}"
         );
         let issuer = authority();
-        std::fs::create_dir_all(&place).expect("made");
-        std::fs::write(place.join(KEY), issuer.key().pem().as_bytes()).expect("key");
-        std::fs::write(place.join(CERTIFICATE), issuer.certificate()).expect("certificate");
-        let kept = Issuer::kept(&place).expect("kept");
+        std::fs::create_dir_all(&place).expect("the place should be made");
+        std::fs::write(place.join(KEY), issuer.key().pem().as_bytes())
+            .expect("the key should write");
+        std::fs::write(place.join(CERTIFICATE), issuer.certificate())
+            .expect("the certificate should write");
+        let kept = Issuer::kept(&place).expect("the authority should be kept");
         assert_eq!(kept.certificate(), issuer.certificate());
     }
 
     /// Whether the certificate kept in `place` is for the key kept beside it.
     fn matching(place: &Path) -> bool {
-        let key = std::fs::read_to_string(place.join(KEY)).expect("key");
-        let public = KeyPair::from_pem(&key).expect("a key").public_key_info();
-        let text = std::fs::read_to_string(place.join(CERTIFICATE)).expect("certificate");
-        let der = pem::decode("CERTIFICATE", &text).expect("pem").remove(0);
+        let key = std::fs::read_to_string(place.join(KEY)).expect("the key should read");
+        let public = KeyPair::from_pem(&key)
+            .expect("the key should be a key pair")
+            .public_key_info();
+        let text =
+            std::fs::read_to_string(place.join(CERTIFICATE)).expect("the certificate should read");
+        let der = pem::decode("CERTIFICATE", &text)
+            .expect("the text should be PEM")
+            .remove(0);
         der.windows(public.len())
             .any(|window| window == public.as_slice())
     }
@@ -532,20 +554,22 @@ mod tests {
     fn an_authority_is_made_and_kept_privately_and_read_back_as_it_was() {
         let folder = Folder::new("provision-kept");
         let place = folder.join("authority");
-        let made = Issuer::kept_or_made(&place, "cluster", 1_800_000_000, 3600).expect("made");
-        let again = Issuer::kept_or_made(&place, "cluster", 1_800_000_000, 3600).expect("read");
+        let made = Issuer::kept_or_made(&place, "cluster", 1_800_000_000, 3600)
+            .expect("the authority should be made");
+        let again = Issuer::kept_or_made(&place, "cluster", 1_800_000_000, 3600)
+            .expect("the authority should read again");
         assert_eq!(made.certificate(), again.certificate());
         assert!(matching(&place));
         cfg_select! {
             unix => {{
                 use std::os::unix::fs::MetadataExt;
-                let bits = |path: &Path| std::fs::metadata(path).expect("metadata").mode() & 0o777;
+                let bits = |path: &Path| std::fs::metadata(path).expect("the metadata should read").mode() & 0o777;
                 assert_eq!(bits(&place.join(KEY)), 0o600);
                 assert_eq!(bits(&place), 0o700);
             }}
             windows => {
-                let described = |path: &Path| private_file::described(path).expect("described");
-                let owner = |directory| private_file::owner_only(directory).expect("owner only");
+                let described = |path: &Path| private_file::described(path).expect("the protection should be described");
+                let owner = |directory| private_file::owner_only(directory).expect("the owner-only protection should be described");
                 assert_eq!(described(&place.join(KEY)), owner(false));
                 assert_eq!(described(&place), owner(true));
             }
@@ -556,10 +580,12 @@ mod tests {
     fn a_crash_between_the_certificate_and_the_key_leaves_a_matching_pair_next_time() {
         let folder = Folder::new("provision-crash");
         let place = folder.join("authority");
-        let other = Issuer::made("before the crash", 1_800_000_000, 3600).expect("made");
+        let other = Issuer::made("before the crash", 1_800_000_000, 3600)
+            .expect("the authority should be made");
         private_file::replace(&place.join(CERTIFICATE), other.certificate().as_bytes())
-            .expect("the certificate a crash left");
-        let made = Issuer::kept_or_made(&place, "cluster", 1_800_000_000, 3600).expect("made");
+            .expect("the certificate a crash left should write");
+        let made = Issuer::kept_or_made(&place, "cluster", 1_800_000_000, 3600)
+            .expect("the authority should be made");
         assert_ne!(made.certificate(), other.certificate());
         assert!(matching(&place), "the certificate is for the key beside it");
     }
@@ -568,9 +594,11 @@ mod tests {
     fn a_key_kept_with_no_certificate_is_given_one_for_it() {
         let folder = Folder::new("provision-lone-key");
         let place = folder.join("authority");
-        let key = KeyPair::generate().expect("a key");
-        private_file::create(&place.join(KEY), key.pem().as_bytes()).expect("the lone key");
-        let kept = Issuer::kept_or_made(&place, "cluster", 1_800_000_000, 3600).expect("kept");
+        let key = KeyPair::generate().expect("a key pair should generate");
+        private_file::create(&place.join(KEY), key.pem().as_bytes())
+            .expect("the lone key should write");
+        let kept = Issuer::kept_or_made(&place, "cluster", 1_800_000_000, 3600)
+            .expect("the authority should be kept");
         assert_eq!(kept.key().public_key_info(), key.public_key_info());
         assert!(matching(&place), "the certificate is for the key kept");
     }
@@ -579,27 +607,33 @@ mod tests {
     fn an_authority_kept_under_another_name_is_signed_anew_where_its_name_is_asked() {
         let folder = Folder::new("provision-renamed");
         let place = folder.join("authority");
-        let retired =
-            Issuer::kept_or_made(&place, "a retired name", 1_800_000_000, 3600).expect("made");
-        let key = std::fs::read_to_string(place.join(KEY)).expect("the key");
+        let retired = Issuer::kept_or_made(&place, "a retired name", 1_800_000_000, 3600)
+            .expect("the authority should be made");
+        let key = std::fs::read_to_string(place.join(KEY)).expect("the key should read");
         let common = |issuer: &Issuer| {
             Certificate::first(issuer.certificate())
                 .and_then(|parsed| parsed.common_name())
-                .expect("read")
+                .expect("the name should read")
         };
 
         // Kept as it is where no name is asked, as a cluster's own is.
-        let kept = Issuer::kept_or_made(&place, "another", 1_800_000_000, 3600).expect("kept");
+        let kept = Issuer::kept_or_made(&place, "another", 1_800_000_000, 3600)
+            .expect("the authority should be kept");
         assert_eq!(kept.certificate(), retired.certificate());
 
         // Signed anew as the name asked, for the key kept, and kept after.
         let named = "Xmip System Tests authority";
-        let renamed = Issuer::named_or_made(&place, named, 1_800_000_000, 3600).expect("named");
+        let renamed = Issuer::named_or_made(&place, named, 1_800_000_000, 3600)
+            .expect("the authority should be named or made");
         assert_eq!(common(&renamed).as_deref(), Some(named));
         assert_ne!(renamed.certificate(), retired.certificate());
-        assert_eq!(std::fs::read_to_string(place.join(KEY)).expect("kept"), key);
+        assert_eq!(
+            std::fs::read_to_string(place.join(KEY)).expect("the key should be kept"),
+            key
+        );
         assert!(matching(&place), "the certificate is for the key beside it");
-        let again = Issuer::named_or_made(&place, named, 1_800_000_100, 3600).expect("again");
+        let again = Issuer::named_or_made(&place, named, 1_800_000_100, 3600)
+            .expect("the authority should be named again");
         assert_eq!(again.certificate(), renamed.certificate());
     }
 
@@ -611,6 +645,11 @@ mod tests {
         let barrier = std::sync::Barrier::new(MAKERS);
         let (start, at) = (&barrier, place.as_path());
         let made: Vec<Issuer> = std::thread::scope(|scope| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "every maker is spawned before any is joined: joined as each is \
+                          spawned, the first would wait at the barrier for makers never spawned"
+            )]
             let racing: Vec<_> = (0..MAKERS)
                 .map(|_| {
                     scope.spawn(move || {
@@ -621,15 +660,21 @@ mod tests {
                 .collect();
             racing
                 .into_iter()
-                .map(|maker| maker.join().expect("joined").expect("kept or made"))
+                .map(|maker| {
+                    maker
+                        .join()
+                        .expect("the maker should not panic")
+                        .expect("the authority should be kept or made")
+                })
                 .collect()
         });
-        let anchor = std::fs::read_to_string(place.join(CERTIFICATE)).expect("the anchor");
+        let anchor =
+            std::fs::read_to_string(place.join(CERTIFICATE)).expect("the anchor should read");
         assert!(matching(&place), "the certificate is for the key beside it");
-        let parsed = Certificate::first(&anchor).expect("the anchor reads");
+        let parsed = Certificate::first(&anchor).expect("the anchor should parse");
         for issuer in &made {
             assert_eq!(issuer.certificate(), anchor, "each holds the pair on disk");
-            let leaf_key = KeyPair::generate().expect("a key");
+            let leaf_key = KeyPair::generate().expect("a key pair should generate");
             let chain = issuer
                 .issue(
                     &leaf_key.public_key_info(),
@@ -639,9 +684,14 @@ mod tests {
                     1_800_000_000,
                     1_800_003_600,
                 )
-                .expect("issued");
-            let issued = Certificate::read(&leaf(&chain)).expect("the leaf reads");
-            assert!(issued.signed_by(&parsed).expect("verified"), "it verifies");
+                .expect("the leaf should issue");
+            let issued = Certificate::read(&leaf(&chain)).expect("the leaf should parse");
+            assert!(
+                issued
+                    .signed_by(&parsed)
+                    .expect("the signature should verify"),
+                "it verifies"
+            );
         }
     }
 }

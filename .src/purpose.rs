@@ -201,10 +201,7 @@ impl Purpose {
                     Some(_) => refused("being an authority"),
                 }
             }
-            _ => refused(&format!(
-                "the extension {}",
-                id.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
-            )),
+            _ => refused(&format!("the extension {}", asn1::dotted(id))),
         }
     }
 }
@@ -242,7 +239,7 @@ mod tests {
     #[test]
     fn a_person_is_a_plain_name_and_a_distinguished_name_is_refused() {
         assert_eq!(
-            Purpose::person("alice@example.org").expect("a person"),
+            Purpose::person("alice@example.org").expect("the address should name a person"),
             "alice@example.org"
         );
         assert!(Purpose::person("Alice Smith").is_ok());

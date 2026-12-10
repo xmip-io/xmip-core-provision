@@ -8,7 +8,9 @@ use asn1::{BIT_STRING, INTEGER, SEQUENCE, SET, tlv};
 use tls::certificate;
 use tls::certificate::oid::{EXT_KEY_USAGE, EXTENSION_REQUEST, SUBJECT_ALT_NAME};
 
-use crate::der::{alternative_names, bit_string, ecdsa_sha256, extension, name, oid, sequence};
+use crate::der::{
+    alternative_names, bit_string, ecdsa_sha256, element, extension, name, oid, sequence,
+};
 use crate::{KeyPair, ProvisionError, Result};
 
 /// What a request asks for, its signature verified.
@@ -91,8 +93,7 @@ pub fn assemble(information: &[u8], signature: &[u8]) -> Vec<u8> {
 /// not verify.
 pub fn read(der: &[u8]) -> Result<Requested> {
     let (outer, _) = asn1::expect(der, SEQUENCE)?;
-    let (_, info_contents, after) = asn1::read(outer)?;
-    let info = &outer[..outer.len() - after.len()];
+    let (info, info_contents, after) = element(outer)?;
     let (algorithm, rest) = asn1::expect(after, SEQUENCE)?;
     if tlv(SEQUENCE, algorithm) != ecdsa_sha256() {
         return Err(ProvisionError::new(
@@ -102,11 +103,10 @@ pub fn read(der: &[u8]) -> Result<Requested> {
     let (bits, _) = asn1::expect(rest, BIT_STRING)?;
 
     let (_, rest) = asn1::expect(info_contents, INTEGER)?;
-    let (_, _, after_subject) = asn1::read(rest)?;
-    let subject = certificate::text_attributes(&rest[..rest.len() - after_subject.len()])?;
-    let rest = after_subject;
-    let (_, _, attributes) = asn1::read(rest)?;
-    let public_key_info = rest[..rest.len() - attributes.len()].to_vec();
+    let (subject, _, rest) = element(rest)?;
+    let subject = certificate::text_attributes(subject)?;
+    let (public_key_info, _, attributes) = element(rest)?;
+    let public_key_info = public_key_info.to_vec();
     let point = certificate::point_of(&public_key_info)?;
     let signed = bits
         .split_first()
@@ -165,10 +165,10 @@ mod tests {
 
     #[test]
     fn a_request_is_read_back_with_its_names_and_key() {
-        let key = KeyPair::generate().expect("a key");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let names = vec!["a.example".to_string(), "b.example".to_string()];
-        let der = write(&key, &names).expect("written");
-        let read = read(&der).expect("read");
+        let der = write(&key, &names).expect("the request should write");
+        let read = read(&der).expect("the request should read");
         assert_eq!(read.names, names);
         assert_eq!(read.public_key_info, key.public_key_info());
         assert_eq!(
@@ -179,8 +179,8 @@ mod tests {
 
     #[test]
     fn a_request_whose_signature_was_tampered_with_is_refused() {
-        let key = KeyPair::generate().expect("a key");
-        let mut der = write(&key, &["a.example".to_string()]).expect("written");
+        let key = KeyPair::generate().expect("a key pair should generate");
+        let mut der = write(&key, &["a.example".to_string()]).expect("the request should write");
         let last = der.len() - 1;
         der[last] ^= 0x01;
         assert!(read(&der).is_err());
@@ -189,15 +189,18 @@ mod tests {
 
     #[test]
     fn information_signed_elsewhere_is_assembled_into_a_request_that_reads() {
-        let key = KeyPair::generate().expect("a key");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let information = information(
             "alice@example.org",
             &key.public_key_info(),
             &[],
             &[CLIENT_AUTH],
         );
-        let der = assemble(&information, &key.sign(&information).expect("signed"));
-        let read = read(&der).expect("read");
+        let der = assemble(
+            &information,
+            &key.sign(&information).expect("the information should sign"),
+        );
+        let read = read(&der).expect("the request should read");
         assert_eq!(read.names, Vec::<String>::new());
         assert_eq!(read.extensions.len(), 1);
         assert_eq!(read.extensions[0].0, EXT_KEY_USAGE);

@@ -74,10 +74,10 @@ impl Standing {
 /// that picks a moment inside it still has a quarter of the life to spare.
 #[must_use]
 pub const fn window(not_before: i64, not_after: i64) -> (i64, i64) {
-    let life = not_after - not_before;
+    let life = not_after.saturating_sub(not_before);
     (
         crate::renewal_moment(not_before, not_after),
-        not_before + life / 4 * 3,
+        not_before.saturating_add((life / 4).saturating_mul(3)),
     )
 }
 
@@ -125,6 +125,9 @@ mod tests {
     fn the_window_opens_at_two_thirds_and_closes_at_three_quarters() {
         assert_eq!(window(0, 90 * 86_400), (60 * 86_400, 67 * 86_400 + 43_200));
         assert!(halves("no dot").is_err());
-        assert_eq!(halves("AQI.Aw").expect("halves"), (vec![1, 2], vec![3]));
+        assert_eq!(
+            halves("AQI.Aw").expect("the identifier should halve"),
+            (vec![1, 2], vec![3])
+        );
     }
 }

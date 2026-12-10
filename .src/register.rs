@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use secret::private_file;
 
 use crate::crl::{self, Reason, Revoked};
+use crate::error::failed;
 use crate::{ProvisionError, Purpose, Result, renewal};
 use codec::pem;
 use tls::certificate::Certificate;
@@ -195,7 +196,10 @@ impl Register {
                 "{serial:?} is not a serial number, hexadecimal as the register lists it"
             )));
         }
-        if !path.exists() {
+        if !path
+            .try_exists()
+            .map_err(|failure| failed(&path, &failure))?
+        {
             return Err(ProvisionError::new(format!(
                 "the authority at {} signed no certificate {wanted}",
                 self.place.display()
@@ -289,7 +293,8 @@ impl Register {
     /// Where the register cannot be read or the list written.
     pub fn list(&self, signer: (&[u8], &crate::KeyPair), now: i64) -> Result<Vec<u8>> {
         if let Ok(kept) = std::fs::read(self.place.join(LIST))
-            && crl::read(&kept).is_ok_and(|listed| now - listed.this_update < LIST_FRESH)
+            && crl::read(&kept)
+                .is_ok_and(|listed| now.saturating_sub(listed.this_update) < LIST_FRESH)
         {
             return Ok(kept);
         }
@@ -308,9 +313,15 @@ impl Register {
         let last = std::fs::read(&path)
             .ok()
             .and_then(|kept| crl::read(&kept).ok())
-            .map_or(0, |listed| listed.number);
+            .map_or_default(|listed| listed.number);
         let number = xcore::clock::serial(last, i128::from(now));
-        let der = crl::write(name, key, &revoked, number, (now, now + LIST_LIFETIME))?;
+        let der = crl::write(
+            name,
+            key,
+            &revoked,
+            number,
+            (now, now.saturating_add(LIST_LIFETIME)),
+        )?;
         private_file::replace_readable(&path, &der).map_err(|failure| failed(&path, &failure))?;
         Ok(der)
     }
@@ -325,13 +336,14 @@ impl Register {
     ///
     /// Where `to` holds anything, or a file cannot be read or written.
     pub fn back_up(&self, to: &Path) -> Result<Vec<PathBuf>> {
-        if listed(to)?.into_iter().next().is_some() {
+        if !listed(to)?.is_empty() {
             return Err(ProvisionError::new(format!(
                 "{} holds files already; a backup is made into an empty folder",
                 to.display()
             )));
         }
-        if !self.place.join(crate::issuer::KEY).exists() {
+        let key = self.place.join(crate::issuer::KEY);
+        if !key.try_exists().map_err(|failure| failed(&key, &failure))? {
             return Err(ProvisionError::new(format!(
                 "no authority is kept at {}",
                 self.place.display()
@@ -373,8 +385,4 @@ fn copy(from: &Path, to: &Path, copied: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn failed(path: &Path, failure: &std::io::Error) -> ProvisionError {
-    ProvisionError::new(format!("{}: {failure}", path.display()))
 }
