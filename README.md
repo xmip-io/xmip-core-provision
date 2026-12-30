@@ -155,7 +155,7 @@ Mounted beside `.src` (ADR-0049):
 
 Not usage: presenting and verifying a certificate is
 `xmip-core-library-tls`, and a client certificate a Send Location presents
-is `xmip-core-authenticate-mutual-tls`'s presenter. Not a provisioner in `xmip-service`, which starts
+is `xmip-core-identity-mutual-tls`'s presenter. Not a provisioner in `xmip-service`, which starts
 none for its own certificates (open problem 27); it serves the cluster's
 authority over ACME where `[provision.node]` says so (`internal-ca`). Not an
 OCSP responder. A provisioned key is a private PEM file in the
